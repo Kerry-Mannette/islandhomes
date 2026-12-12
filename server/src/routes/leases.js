@@ -2,6 +2,7 @@ import { Router } from 'express';
 import { z } from 'zod';
 import { Application } from '../models/Application.js';
 import { Lease } from '../models/Lease.js';
+import { Payment } from '../models/Payment.js';
 import { Unit } from '../models/Unit.js';
 import { User } from '../models/User.js';
 import { authenticate, authorize } from '../middleware/auth.js';
@@ -10,6 +11,7 @@ import { ApiError, asyncHandler } from '../utils/apiError.js';
 import { getUnitWithProperty, canManageProperty } from '../utils/access.js';
 import { getPagination, pageInfo } from '../utils/pagination.js';
 import { positiveTtdAmount } from '../utils/money.js';
+import { paymentRecordSchema } from './payments.js';
 
 const router = Router();
 router.use(authenticate);
@@ -62,6 +64,28 @@ router.get('/', asyncHandler(async (req, res) => {
     Lease.countDocuments(filter)
   ]);
   res.json({ data: leases, pagination: pageInfo(page, limit, total) });
+}));
+
+router.post('/:leaseId/payments', authorize('landlord', 'admin'), validate(z.object({
+  body: paymentRecordSchema,
+  params: z.object({ leaseId: z.string().regex(/^[a-f\d]{24}$/i) }),
+  query: z.object({})
+})), asyncHandler(async (req, res) => {
+  const lease = await Lease.findById(req.params.leaseId);
+  if (!lease) throw new ApiError(404, 'Lease not found');
+  if (lease.status !== 'active') throw new ApiError(409, 'Payments can only be recorded for active leases');
+  const { property } = await getUnitWithProperty(lease.unitId);
+  if (!canManageProperty(property, req.user)) throw new ApiError(403, 'You do not manage this property');
+  const payment = await Payment.create({
+    ...req.body,
+    leaseId: lease._id,
+    tenantId: lease.tenantId,
+    recordedBy: req.user._id,
+    currency: 'TTD',
+    status: 'recorded',
+    history: [{ action: 'recorded', by: req.user._id }]
+  });
+  res.status(201).json({ payment });
 }));
 
 router.post('/', authorize('landlord', 'admin'), validate(z.object({

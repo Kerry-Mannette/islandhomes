@@ -160,6 +160,58 @@ test('protected routes reject requests without a token', async () => {
   assert.equal(response.body.error.message, 'Authentication required');
 });
 
+test('lease payment route records a payment at the documented endpoint', async () => {
+  const originals = {
+    userFindById: User.findById,
+    leaseFindById: Lease.findById,
+    unitFindById: Unit.findById,
+    propertyFindById: Property.findById,
+    paymentCreate: Payment.create
+  };
+  const userId = new mongoose.Types.ObjectId();
+  const leaseId = new mongoose.Types.ObjectId();
+  const tenantId = new mongoose.Types.ObjectId();
+  const unitId = new mongoose.Types.ObjectId();
+  const propertyId = new mongoose.Types.ObjectId();
+  let recordedPayment;
+  User.findById = () => ({
+    select: async () => ({ _id: userId, role: 'landlord', isActive: true })
+  });
+  Lease.findById = async () => ({ _id: leaseId, status: 'active', unitId, tenantId });
+  Unit.findById = async () => ({ propertyId });
+  Property.findById = async () => ({ _id: propertyId, managerId: userId, isActive: true });
+  Payment.create = async (payment) => {
+    recordedPayment = payment;
+    return { _id: new mongoose.Types.ObjectId(), ...payment };
+  };
+
+  try {
+    const token = jwt.sign({ sub: String(userId) }, process.env.JWT_SECRET);
+    const response = await request(app)
+      .post(`/api/v1/leases/${leaseId}/payments`)
+      .set('Authorization', `Bearer ${token}`)
+      .send({
+        amount: 7200,
+        paymentDate: '2026-12-12T00:00:00.000Z',
+        period: '2026-12',
+        method: 'cash'
+      });
+    assert.equal(response.status, 201);
+    assert.equal(response.body.payment.amount, 7200);
+    assert.equal(String(recordedPayment.leaseId), String(leaseId));
+    assert.equal(String(recordedPayment.tenantId), String(tenantId));
+    assert.equal(String(recordedPayment.recordedBy), String(userId));
+    assert.equal(recordedPayment.status, 'recorded');
+    assert.equal(recordedPayment.currency, 'TTD');
+  } finally {
+    User.findById = originals.userFindById;
+    Lease.findById = originals.leaseFindById;
+    Unit.findById = originals.unitFindById;
+    Property.findById = originals.propertyFindById;
+    Payment.create = originals.paymentCreate;
+  }
+});
+
 test('admins can assign an existing property to an active landlord', async () => {
   const originals = {
     findById: User.findById,

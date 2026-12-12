@@ -96,27 +96,6 @@ router.get('/', validate(z.object({
   res.json({ data: payments, pagination: pageInfo(page, limit, total) });
 }));
 
-router.post('/leases/:leaseId/payments', authorize('landlord', 'admin'), validate(z.object({
-  body: paymentRecordSchema,
-  params: z.object({ leaseId: z.string().regex(/^[a-f\d]{24}$/i) }), query: z.object({})
-})), asyncHandler(async (req, res) => {
-  const lease = await Lease.findById(req.params.leaseId);
-  if (!lease) throw new ApiError(404, 'Lease not found');
-  if (lease.status !== 'active') throw new ApiError(409, 'Payments can only be recorded for active leases');
-  const { property } = await getUnitWithProperty(lease.unitId);
-  if (!canManageProperty(property, req.user)) throw new ApiError(403, 'You do not manage this property');
-  const payment = await Payment.create({
-    ...req.body,
-    leaseId: lease._id,
-    tenantId: lease.tenantId,
-    recordedBy: req.user._id,
-    currency: 'TTD',
-    status: 'recorded',
-    history: [{ action: 'recorded', by: req.user._id }]
-  });
-  res.status(201).json({ payment });
-}));
-
 router.post('/:id/void', authorize('landlord', 'admin'), validate(z.object({
   body: z.object({ reason: z.string().trim().min(1).max(500) }),
   params: idParams, query: z.object({})

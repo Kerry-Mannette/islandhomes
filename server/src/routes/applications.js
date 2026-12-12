@@ -1,0 +1,74 @@
+import { Router } from 'express';
+import { z } from 'zod';
+import { Application } from '../models/Application.js';
+import { Unit } from '../models/Unit.js';
+import { Property } from '../models/Property.js';
+import { authenticate, authorize } from '../middleware/auth.js';
+import { validate } from '../middleware/validate.js';
+import { ApiError, asyncHandler } from '../utils/apiError.js';
+import { getUnitWithProperty, canManageProperty, managerPropertyFilter } from '../utils/access.js';
+import { getPagination, pageInfo } from '../utils/pagination.js';
+
+const router = Router();
+router.use(authenticate);
+const idParams = z.object({ id: z.string().regex(/^[a-f\d]{24}$/i) });
+export const applicationBodySchema = z.object({
+  unitId: z.string().regex(/^[a-f\d]{24}$/i),
+  message: z.string().trim().max(2000).optional()
+});
+
+router.get('/', asyncHandler(async (req, res) => {
+  const { page, limit, skip } = getPagination(req.query);
+  let filter = {};
+  if (req.user.role === 'tenant') filter.tenantId = req.user._id;
+  else if (req.user.role !== 'admin') {
+    const properties = await Property.find(managerPropertyFilter(req.user)).select('_id');
+    const units = await Unit.find({ propertyId: { $in: properties.map((p) => p._id) } }).select('_id');
+    filter.unitId = { $in: units.map((unit) => unit._id) };
+  }
+  if (req.query.status) filter.status = req.query.status;
+  const [applications, total] = await Promise.all([
+    Application.find(filter).populate('tenantId', 'name email phone').populate({ path: 'unitId', populate: { path: 'propertyId', select: 'name address managerId ownerId' } }).sort({ createdAt: -1 }).skip(skip).limit(limit),
+    Application.countDocuments(filter)
+  ]);
+  res.json({ data: applications, pagination: pageInfo(page, limit, total) });
+}));
+
+router.post('/', authorize('tenant'), validate(z.object({
+  body: applicationBodySchema,
+  params: z.object({}), query: z.object({})
+})), asyncHandler(async (req, res) => {
+  const { unit, property } = await getUnitWithProperty(req.body.unitId);
+  if (!property.isActive || !['vacant', 'available'].includes(unit.status)) throw new ApiError(409, 'This unit is not vacant');
+  const duplicate = await Application.exists({ tenantId: req.user._id, unitId: unit._id, status: { $in: ['submitted', 'under_review'] } });
+  if (duplicate) throw new ApiError(409, 'You already have a pending application for this unit');
+  const application = await Application.create({ ...req.body, tenantId: req.user._id, unitId: unit._id });
+  res.status(201).json({ application });
+}));
+
+router.patch('/:id/status', authorize('landlord', 'admin'), validate(z.object({
+  body: z.object({ status: z.enum(['under_review', 'approved', 'rejected']) }),
+  params: idParams, query: z.object({})
+})), asyncHandler(async (req, res) => {
+  const application = await Application.findById(req.params.id);
+  if (!application) throw new ApiError(404, 'Application not found');
+  const { unit, property } = await getUnitWithProperty(application.unitId);
+  if (!canManageProperty(property, req.user)) throw new ApiError(403, 'You do not manage this property');
+  const allowedTransitions = {
+    submitted: ['under_review', 'rejected'],
+    under_review: ['approved', 'rejected']
+  };
+  if (!allowedTransitions[application.status]?.includes(req.body.status)) {
+    throw new ApiError(409, 'Invalid application status transition');
+  }
+  if (req.body.status === 'approved') {
+    if (!['vacant', 'available'].includes(unit.status)) throw new ApiError(409, 'Unit is no longer vacant');
+  }
+  application.status = req.body.status;
+  application.reviewedBy = req.user._id;
+  application.reviewedAt = new Date();
+  await application.save();
+  res.json({ application });
+}));
+
+export default router;

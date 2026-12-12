@@ -2,6 +2,16 @@
 
 Island Homes is a property and rental management application for Trinidad and Tobago. It brings rental discovery, tenant applications, leases, rent records, maintenance requests, and role-based dashboards into one responsive workspace.
 
+## Project documentation
+
+- [User stories and acceptance criteria](./docs/user-stories.md)
+- [Initial product backlog](./docs/product-backlog.md)
+- [Scrum process and sprint templates](./docs/scrum-guide.md)
+
+## Continuous integration
+
+The GitHub Actions workflow runs frontend lint/build and API tests/checks on pushes and pull requests to `main`, `staging`, and `feature` branches (including `feature/*`).
+
 ## Stack
 
 - React, Vite, React Router, and Axios

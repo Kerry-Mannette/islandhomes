@@ -7,7 +7,6 @@
     "dev": "vite",
     "dev:api": "npm --prefix server run dev",
     "seed": "npm --prefix server run seed",
-    "seed:demo": "npm --prefix server run seed:demo",
     "build": "vite build",
     "test:api": "npm --prefix server test",
     "lint": "oxlint",

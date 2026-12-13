@@ -12,6 +12,7 @@ import { getUnitWithProperty, canManageProperty } from '../utils/access.js';
 import { getPagination, pageInfo } from '../utils/pagination.js';
 import { positiveTtdAmount } from '../utils/money.js';
 import { paymentRecordSchema } from './payments.js';
+import { createNotification } from '../utils/notifications.js';
 
 const router = Router();
 router.use(authenticate);
@@ -85,6 +86,14 @@ router.post('/:leaseId/payments', authorize('landlord', 'admin'), validate(z.obj
     status: 'recorded',
     history: [{ action: 'recorded', by: req.user._id }]
   });
+  await createNotification({
+    recipientId: lease.tenantId,
+    type: 'payment_recorded',
+    title: 'Payment recorded',
+    message: `Your ${payment.period} rent payment of TT$${Number(payment.amount).toFixed(2)} was recorded.`,
+    destination: 'payments',
+    resourceId: payment._id
+  });
   res.status(201).json({ payment });
 }));
 
@@ -153,6 +162,16 @@ router.patch('/:id/status', authorize('landlord', 'admin'), validate(z.object({
   if (occupancyUnit) {
     updateUnitOccupancy(occupancyUnit, Boolean(occupyingLease));
     await occupancyUnit.save();
+  }
+  if (req.body.status === 'active') {
+    await createNotification({
+      recipientId: lease.tenantId,
+      type: 'lease_activated',
+      title: 'Lease activated',
+      message: `Your lease for ${property.name}, unit ${unit.unitNumber}, is now active.`,
+      destination: 'leases',
+      resourceId: lease._id
+    });
   }
   res.json({ lease });
 }));

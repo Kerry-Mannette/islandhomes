@@ -4,7 +4,7 @@ import { z } from 'zod';
 import { User } from '../models/User.js';
 import { authenticate, authorize } from '../middleware/auth.js';
 import { validate } from '../middleware/validate.js';
-import { asyncHandler } from '../utils/apiError.js';
+import { ApiError, asyncHandler } from '../utils/apiError.js';
 import { getPagination, pageInfo } from '../utils/pagination.js';
 
 const router = Router();
@@ -49,6 +49,9 @@ const userUpdate = z.object({
 });
 
 router.patch('/:id', validate(userUpdate), asyncHandler(async (req, res) => {
+  if (req.body.isActive === false && String(req.params.id) === String(req.user._id)) {
+    throw new ApiError(403, 'You cannot deactivate your own account');
+  }
   const user = await User.findByIdAndUpdate(req.params.id, req.body, { new: true, runValidators: true }).select('-passwordHash');
   if (!user) return res.status(404).json({ error: { message: 'User not found' } });
   res.json({ user });

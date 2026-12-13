@@ -49,6 +49,7 @@ router.get('/', validate(z.object({
     }).populate('propertyId', 'name').select('tenantId propertyId')
     : [];
   const propertyNamesByTenant = new Map();
+  const activeTenantIds = new Set(activeLeases.map(({ tenantId }) => String(tenantId)));
   for (const lease of activeLeases) {
     const propertyName = lease.propertyId?.name;
     if (!propertyName) continue;
@@ -59,8 +60,9 @@ router.get('/', validate(z.object({
   }
   const data = tenants.map((tenant) => {
     const tenantData = typeof tenant.toObject === 'function' ? tenant.toObject() : tenant;
-    const propertyName = propertyNamesByTenant.get(String(tenant._id))?.join(', ') || null;
-    return { ...tenantData, propertyName };
+    const tenantId = String(tenant._id);
+    const propertyName = propertyNamesByTenant.get(tenantId)?.join(', ') || null;
+    return { ...tenantData, propertyName, status: activeTenantIds.has(tenantId) ? 'active' : 'inactive' };
   });
   res.json({ data, pagination: pageInfo(page, limit, total) });
 }));

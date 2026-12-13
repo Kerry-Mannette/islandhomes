@@ -16,6 +16,8 @@ import paymentsRoutes from './routes/payments.js';
 import maintenanceRoutes from './routes/maintenance.js';
 import dashboardRoutes from './routes/dashboard.js';
 import tenantsRoutes from './routes/tenants.js';
+import notificationsRoutes from './routes/notifications.js';
+import favoritesRoutes from './routes/favorites.js';
 
 const app = express();
 const apiPrefix = '/api/v1';
@@ -64,6 +66,8 @@ app.use(`${apiPrefix}/payments`, paymentsRoutes);
 app.use(`${apiPrefix}/maintenance`, maintenanceRoutes);
 app.use(`${apiPrefix}/dashboard`, dashboardRoutes);
 app.use(`${apiPrefix}/tenants`, tenantsRoutes);
+app.use(`${apiPrefix}/notifications`, notificationsRoutes);
+app.use(`${apiPrefix}/favorites`, favoritesRoutes);
 app.use(notFound);
 app.use(errorHandler);
 

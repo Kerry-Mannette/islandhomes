@@ -3,11 +3,18 @@
 Express 4 / Mongoose API. Run from this directory with Node.js 20+:
 
 1. Copy `.env.example` to `.env`; configure a MongoDB Atlas or local `MONGODB_URI`, a random `JWT_SECRET` of at least 32 characters, and the browser app's exact origin(s) in `CLIENT_ORIGIN` (comma-separated).
-2. Run `npm install`, `npm run seed` (after setting the admin seed variables), then `npm run dev`. The production entry point is `npm start`.
+2. Set `SEED_INITIAL_PASSWORD` privately in `.env` if any core account is missing; use at least 12 characters.
+3. Run `npm install`, `npm run seed`, then `npm run dev`. The production entry point is `npm start`.
 
 The service expects `MONGODB_URI`, `JWT_SECRET`, `CLIENT_ORIGIN`, and `PORT` at runtime. Railway can deploy this directory using `railway.json`; configure those variables in its environment, set `NODE_ENV=production`, and use an Atlas connection string with network access for Railway. `COOKIE_SECURE` defaults to true in production and false elsewhere. Set `COOKIE_SAME_SITE=none` only when the browser app is on a different site (and keep secure cookies enabled); same-site deployments should use `lax`. Never deploy `.env` or use the sample admin credentials.
 
-For optional development fixtures, set `MANAGER_EMAIL` to an existing active property manager and set `DEMO_TENANT_PASSWORD` to a unique password of at least 12 characters in `.env`, then run `npm run seed:demo`. The script is idempotent and creates four clearly labeled synthetic properties, eight units (four vacant), four synthetic tenant accounts (`demo.tenant1@example.test` through `demo.tenant4@example.test`), and four active demo leases. Check `MONGODB_URI` before running it; do not seed production.
+## Core seed accounts
+
+`npm run seed` idempotently creates the admin (`admin@islandhomes.com`) and two property managers (`manager1@islandhomes.com`, `manager2@islandhomes.com`). Manager phone numbers are set to `1868-123-4567`. The command does not delete application data or overwrite existing account passwords. If an account already exists with the expected role, it is left unchanged.
+
+The three accounts use `SEED_INITIAL_PASSWORD` when set. Otherwise, `ADMIN_PASSWORD`, `MANAGER1_PASSWORD` (or legacy `MANAGER_PASSWORD`), and `MANAGER2_PASSWORD` (or legacy `MANAGER_PASSWORD`) are used. Set passwords privately and never commit `.env`. The same database is shared by development and production, so seeding that database makes these accounts available in both. Change any shared temporary password after signing in.
+
+If Node.js fails with `querySrv ECONNREFUSED` while resolving Atlas, set `MONGODB_DNS_SERVERS` to a resolver reachable from your network (for example, `1.1.1.1`) in the environment running the seed command.
 
 ## API outline
 

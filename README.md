@@ -50,17 +50,13 @@ Mongoose creates these collections on the first write:
 | `payments` | Rent payments and void history |
 | `maintenancerequests` | Maintenance requests, notes, and assignment |
 
-You do not need to pre-create the collections or add documents; connecting the API and creating the first record will create them. An optional demo-data script is described below. In Atlas, create a database user and allow your development IP under **Network Access**. Copy the Atlas connection string and replace the username, password, and cluster host in `server/.env`; keep the database path as `/island_homes`. Avoid allowing all IP addresses in production unless required by your hosting network.
+You do not need to pre-create the collections or add documents; connecting the API and creating the first record will create them. The core account seeder is described in the API README. In Atlas, create a database user and allow your development IP under **Network Access**. Copy the Atlas connection string and replace the username, password, and cluster host in `server/.env`; keep the database path as `/island_homes`. Avoid allowing all IP addresses in production unless required by your hosting network.
 
 Example shape (replace the placeholders; do not commit real credentials):
 
 ```text
 mongodb+srv://<username>:<password>@<cluster-host>/island_homes?retryWrites=true&w=majority
 ```
-
-## Optional demo data
-
-For development, set `MANAGER_EMAIL` to an existing active property manager and set `DEMO_TENANT_PASSWORD` in `server/.env` to a unique password of at least 12 characters. From the project root, run `npm run seed:demo`. This idempotently creates four clearly labeled demo properties, eight units (four vacant public listings), four synthetic tenant accounts (`demo.tenant1@example.test` through `demo.tenant4@example.test`), and four active demo leases. It does not run automatically; confirm `MONGODB_URI` points to the intended development database before running it. Do not use demo data or credentials in production.
 
 ## Railway and MongoDB Atlas
 

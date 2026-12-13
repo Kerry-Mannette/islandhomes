@@ -2,6 +2,8 @@ import { Router } from 'express';
 import { z } from 'zod';
 import { Property } from '../models/Property.js';
 import { Unit } from '../models/Unit.js';
+import { Lease } from '../models/Lease.js';
+import { MaintenanceRequest } from '../models/MaintenanceRequest.js';
 import { User } from '../models/User.js';
 import { authenticate, authorize } from '../middleware/auth.js';
 import { validate } from '../middleware/validate.js';
@@ -12,6 +14,7 @@ import { getPagination, pageInfo } from '../utils/pagination.js';
 const router = Router();
 router.use(authenticate);
 const idParams = z.object({ id: z.string().regex(/^[a-f\d]{24}$/i) });
+const escapeRegex = (value) => String(value).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 const location = z.object({
   street: z.string().trim().min(1).max(200), city: z.string().trim().min(1).max(100),
   region: z.string().trim().min(1).max(100), postalCode: z.string().trim().max(20).optional(),
@@ -34,10 +37,25 @@ export const propertyBodySchema = z.object({
 router.get('/', asyncHandler(async (req, res) => {
   const { page, limit, skip } = getPagination(req.query);
   const filter = req.user.role === 'admin' ? {} : managerPropertyFilter(req.user);
-  if (req.query.city) filter['address.city'] = new RegExp(String(req.query.city).replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i');
-  if (req.query.region) filter['address.region'] = new RegExp(String(req.query.region).replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i');
+  if (req.query.city) filter['address.city'] = new RegExp(escapeRegex(req.query.city), 'i');
+  if (req.query.region) filter['address.region'] = new RegExp(escapeRegex(req.query.region), 'i');
+  const search = typeof req.query.search === 'string' ? req.query.search.trim().slice(0, 120) : '';
+  if (search) {
+    const searchRegex = new RegExp(escapeRegex(search), 'i');
+    filter.$and = [
+      ...(filter.$and ?? []),
+      { $or: [
+        { name: searchRegex },
+        { type: searchRegex },
+        { 'address.street': searchRegex },
+        { 'address.city': searchRegex },
+        { 'address.region': searchRegex },
+        { 'address.postalCode': searchRegex }
+      ] }
+    ];
+  }
   const [properties, total] = await Promise.all([
-    Property.find(filter).select('-image -images').sort({ createdAt: -1 }).skip(skip).limit(limit),
+    Property.find(filter).slice('images', 1).sort({ createdAt: -1 }).skip(skip).limit(limit),
     Property.countDocuments(filter)
   ]);
   const unitMetrics = properties.length
@@ -65,8 +83,10 @@ router.get('/', asyncHandler(async (req, res) => {
   ]));
   const data = properties.map((property) => {
     const metrics = metricsByProperty.get(String(property._id)) ?? { unitCount: 0, occupiedUnits: 0 };
+    const { images, ...propertyData } = property.toObject();
     return {
-      ...property.toObject(),
+      ...propertyData,
+      image: propertyData.image || images?.[0],
       ...metrics,
       occupancyRate: metrics.unitCount
         ? Math.round((metrics.occupiedUnits / metrics.unitCount) * 100)
@@ -121,11 +141,15 @@ router.delete('/:id', authorize('landlord', 'admin'), validate(z.object({
   body: z.object({}), params: idParams, query: z.object({})
 })), asyncHandler(async (req, res) => {
   const property = await getOwnedProperty(req.params.id, req.user);
-  const occupied = await Unit.exists({ propertyId: property._id, status: { $in: ['occupied', 'rented'] } });
-  if (occupied) throw new ApiError(409, 'Property with occupied units cannot be deactivated');
-  property.managerId = property.managerId || property.ownerId;
-  property.isActive = false;
-  await property.save();
+  const [hasUnits, hasLeases, hasMaintenanceRequests] = await Promise.all([
+    Unit.exists({ propertyId: property._id }),
+    Lease.exists({ propertyId: property._id }),
+    MaintenanceRequest.exists({ propertyId: property._id })
+  ]);
+  if (hasUnits || hasLeases || hasMaintenanceRequests) {
+    throw new ApiError(409, 'Property has units or related records and cannot be permanently deleted');
+  }
+  await property.deleteOne();
   res.status(204).end();
 }));
 

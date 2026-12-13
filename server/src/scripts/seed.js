@@ -1,30 +1,25 @@
 import bcrypt from 'bcryptjs';
+import dns from 'node:dns';
 import { connectDatabase } from '../config/database.js';
 import { User } from '../models/User.js';
 
-const name = process.env.ADMIN_NAME;
-const email = process.env.ADMIN_EMAIL;
-const password = process.env.ADMIN_PASSWORD;
-const manager = {
-  name: process.env.MANAGER_NAME,
-  email: process.env.MANAGER_EMAIL,
-  password: process.env.MANAGER_PASSWORD
-};
+const accounts = [
+  { name: 'Island Homes Admin', email: 'admin@islandhomes.com', role: 'admin', passwordVariables: ['ADMIN_PASSWORD'] },
+  { name: 'Manager 1', email: 'manager1@islandhomes.com', phone: '1868-123-4567', role: 'landlord', passwordVariables: ['MANAGER1_PASSWORD', 'MANAGER_PASSWORD'] },
+  { name: 'Manager 2', email: 'manager2@islandhomes.com', phone: '1868-123-4567', role: 'landlord', passwordVariables: ['MANAGER2_PASSWORD', 'MANAGER_PASSWORD'] }
+];
 
-if (!name || !email || !password || password.length < 12) {
-  console.error('Set ADMIN_NAME, ADMIN_EMAIL and an ADMIN_PASSWORD of at least 12 characters before seeding.');
-  process.exit(1);
-}
-if (Object.values(manager).some(Boolean)
-  && (!manager.name || !manager.email || !manager.password || manager.password.length < 12)) {
-  console.error('Set all MANAGER_NAME, MANAGER_EMAIL and MANAGER_PASSWORD values (password at least 12 characters), or leave all unset.');
-  process.exit(1);
+function getPassword(account) {
+  return process.env.SEED_INITIAL_PASSWORD
+    || account.passwordVariables.map((key) => process.env[key]).find(Boolean);
 }
 
 try {
+  const dnsServers = process.env.MONGODB_DNS_SERVERS?.split(',').map((server) => server.trim()).filter(Boolean);
+  if (dnsServers?.length) dns.setServers(dnsServers);
+
   await connectDatabase();
-  const accounts = [{ name, email, password, role: 'admin' }];
-  if (manager.name) accounts.push({ ...manager, role: 'landlord' });
+  const accountsToCreate = [];
   for (const account of accounts) {
     const normalizedEmail = account.email.toLowerCase();
     const existing = await User.findOne({ email: normalizedEmail });
@@ -32,19 +27,24 @@ try {
       throw new Error(`${account.email} already belongs to a non-${account.role} account; choose a different email`);
     }
     if (!existing) {
-      const passwordHash = await bcrypt.hash(account.password, 12);
-      await User.create({
+      const password = getPassword(account);
+      if (!password || password.length < 12) {
+        throw new Error(`Set SEED_INITIAL_PASSWORD or a password of at least 12 characters for ${account.email}.`);
+      }
+      accountsToCreate.push({
         name: account.name,
         email: normalizedEmail,
-        passwordHash,
+        phone: account.phone,
+        passwordHash: await bcrypt.hash(password, 12),
         role: account.role,
         isActive: true
       });
     }
   }
-  console.log(`Seed accounts are ready: ${accounts.map(({ email: accountEmail }) => accountEmail.toLowerCase()).join(', ')}`);
+  if (accountsToCreate.length) await User.insertMany(accountsToCreate);
+  console.log(`Seed accounts are ready: ${accounts.map(({ email }) => email).join(', ')}`);
 } catch (error) {
-  console.error('Unable to seed admin account:', error.message);
+  console.error('Unable to seed accounts:', error.message);
   process.exitCode = 1;
 } finally {
   const mongoose = await import('mongoose');

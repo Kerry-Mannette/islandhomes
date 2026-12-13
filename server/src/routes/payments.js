@@ -33,6 +33,7 @@ export const paymentRecordSchema = z.object({
   paymentDate: z.coerce.date(),
   period: periodSchema,
   method: z.enum(['cash', 'bankTransfer', 'cheque']),
+  reference: z.string().trim().max(100).optional(),
   notes: z.string().trim().max(1000).optional()
 });
 

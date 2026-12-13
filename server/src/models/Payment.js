@@ -11,6 +11,8 @@ const paymentHistorySchema = new mongoose.Schema({
 const paymentSchema = new mongoose.Schema({
   leaseId: { type: mongoose.Schema.Types.ObjectId, ref: 'Lease', required: true, index: true },
   tenantId: { type: mongoose.Schema.Types.ObjectId, ref: 'User', required: true, index: true },
+  referenceId: { type: String, required: true, immutable: true, maxlength: 31 },
+  reference: { type: String, trim: true, maxlength: 100 },
   amount: { type: Number, required: true, validate: isPositiveTtdAmount },
   paymentDate: { type: Date, required: true },
   period: { type: String, required: true, match: /^\d{4}-(0[1-9]|1[0-2])$/ },
@@ -24,5 +26,9 @@ const paymentSchema = new mongoose.Schema({
   voidedAt: Date,
   voidedBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User' }
 }, { timestamps: true });
+
+paymentSchema.pre('validate', function () {
+  if (!this.referenceId) this.referenceId = `IH-PAY-${this._id.toString().toUpperCase()}`;
+});
 
 export const Payment = mongoose.model('Payment', paymentSchema);

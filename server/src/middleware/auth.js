@@ -15,7 +15,7 @@ export const authenticate = asyncHandler(async (req, res, next) => {
     throw new ApiError(401, 'Invalid or expired authentication token');
   }
 
-  const user = await User.findById(payload.sub).select('-passwordHash');
+  const user = await User.findById(payload.sub).select('-passwordHash -notifications -favoriteUnitIds');
   if (!user || !user.isActive) throw new ApiError(401, 'Account is unavailable');
   req.user = user;
   next();

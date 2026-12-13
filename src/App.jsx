@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Navigate, useLocation, useNavigate } from 'react-router-dom'
 import { useAuth } from './context/useAuth'
 import { api, getErrorMessage } from './services/api'
@@ -28,11 +28,13 @@ const Home = createIcon('fa-house')
 const KeyRound = createIcon('fa-key')
 const LayoutDashboard = createIcon('fa-table-columns')
 const LogOut = createIcon('fa-right-from-bracket')
+const MapPin = createIcon('fa-location-dot')
 const Menu = createIcon('fa-bars')
 const Plus = createIcon('fa-plus')
 const Search = createIcon('fa-magnifying-glass')
 const RulerCombined = createIcon('fa-ruler-combined')
 const ShieldCheck = createIcon('fa-shield-halved')
+const Sparkles = createIcon('fa-sparkles')
 const Users = createIcon('fa-users')
 const Wrench = createIcon('fa-wrench')
 const X = createIcon('fa-xmark')
@@ -40,6 +42,7 @@ const X = createIcon('fa-xmark')
 const navigation = [
   { label: 'Overview', icon: LayoutDashboard, key: 'overview' },
   { label: 'Find a home', icon: Search, key: 'listings' },
+  { label: 'Saved homes', icon: Heart, key: 'favorites' },
   { label: 'Properties', icon: Building2, key: 'properties' },
   { label: 'Applications', icon: ClipboardList, key: 'applications' },
   { label: 'Leases', icon: KeyRound, key: 'leases' },
@@ -50,7 +53,7 @@ const navigation = [
 ]
 
 const money = (value) => new Intl.NumberFormat('en-TT', { style: 'currency', currency: 'TTD', maximumFractionDigits: 0 }).format(value ?? 0)
-const titleCase = (value = '') => value.replace(/([a-z])([A-Z])/g, '$1 $2').replace(/^\w/, (letter) => letter.toUpperCase())
+const titleCase = (value = '') => value.replace(/[_-]+/g, ' ').replace(/([a-z])([A-Z])/g, '$1 $2').replace(/^\w/, (letter) => letter.toUpperCase())
 const MAX_PROPERTY_IMAGE_LENGTH = 300_000
 const MAX_PROPERTY_IMAGES = 4
 const REPRESENTATIVE_PROPERTY_PHOTOS = [
@@ -112,7 +115,9 @@ function App() {
   const activePage = routePage === 'dashboard' ? 'overview' : routePage
   const goToPage = (page) => navigate(page === 'overview' ? '/dashboard' : `/${page}`)
   const isAdministrator = ['admin', 'administrator'].includes(user?.role?.toLowerCase())
+  const isTenant = user?.role?.toLowerCase() === 'tenant'
   const visibleNavigation = navigation.filter(({ key }) => {
+    if (key === 'favorites') return isTenant
     if (['tenants', 'properties'].includes(key)) return user?.role?.toLowerCase() !== 'tenant'
     if (key === 'users') return isAdministrator
     return true
@@ -161,7 +166,9 @@ function App() {
   }
   if (!user) return <Navigate to="/" replace />
   const tenantOnly = user.role?.toLowerCase() === 'tenant'
-  if ((tenantOnly && ['properties', 'tenants', 'users'].includes(routePage)) || (routePage === 'users' && !isAdministrator)) {
+  if ((tenantOnly && ['properties', 'tenants', 'users'].includes(routePage))
+    || (!tenantOnly && routePage === 'favorites')
+    || (routePage === 'users' && !isAdministrator)) {
     return <Navigate to="/dashboard" replace />
   }
   const submitWorkspaceSearch = (event) => {
@@ -206,7 +213,7 @@ function App() {
           </div>
           <div className="topbar-actions">
             <form className="searchbox" onSubmit={submitWorkspaceSearch}><Search size={16} /><input aria-label="Search rental listings" value={workspaceSearch} onChange={(event) => setWorkspaceSearch(event.target.value)} placeholder="Search rental listings" /><kbd>Enter</kbd><button className="searchbox-submit" aria-label="Search listings" type="submit"><ArrowRight size={15} /></button></form>
-            <button className="icon-button notification-button" aria-label="Notifications" onClick={() => setToast('You’re all caught up on notifications.')}><Bell size={18} /><span /></button>
+            <NotificationMenu onNavigate={(destination) => navigate(`/${destination}`)} />
             <div className="topbar-divider" />
             <button className="topbar-user" aria-label="Open profile settings" onClick={() => navigate('/profile')}><div className="user-avatar small">{initials(user.name)}</div><ChevronDown size={14} /></button>
           </div>
@@ -215,9 +222,236 @@ function App() {
           ? <Dashboard key={user.role} user={user} onNavigate={goToPage} />
           : activePage === 'profile'
             ? <ProfilePage user={user} onToast={setToast} />
+            : activePage === 'favorites'
+              ? <FavoritesPage user={user} onToast={setToast} />
             : <ResourcePage key={activePage} page={activePage} user={user} onToast={setToast} />}
       </main>
       <Toast message={toast} />
+    </div>
+  )
+}
+
+function NotificationMenu({ onNavigate }) {
+  const [notifications, setNotifications] = useState([])
+  const [open, setOpen] = useState(false)
+  const [loading, setLoading] = useState(true)
+  const [error, setError] = useState('')
+  const menuRef = useRef(null)
+  const unreadCount = notifications.filter(({ readAt }) => !readAt).length
+
+  const loadNotifications = useCallback(async (showLoading = false) => {
+    if (showLoading) setLoading(true)
+    try {
+      const { data } = await api.get('/notifications')
+      setNotifications(data.data ?? [])
+      setError('')
+    } catch (cause) {
+      setError(getErrorMessage(cause))
+    } finally {
+      if (showLoading) setLoading(false)
+    }
+  }, [])
+
+  useEffect(() => {
+    const initialLoad = window.setTimeout(() => loadNotifications(true), 0)
+    const interval = window.setInterval(() => loadNotifications(), 30_000)
+    return () => {
+      window.clearTimeout(initialLoad)
+      window.clearInterval(interval)
+    }
+  }, [loadNotifications])
+
+  useEffect(() => {
+    if (!open) return undefined
+    const closeOnOutsideClick = (event) => {
+      if (!menuRef.current?.contains(event.target)) setOpen(false)
+    }
+    document.addEventListener('pointerdown', closeOnOutsideClick)
+    return () => document.removeEventListener('pointerdown', closeOnOutsideClick)
+  }, [open])
+
+  const markAllRead = async () => {
+    try {
+      await api.patch('/notifications/read-all')
+      const readAt = new Date().toISOString()
+      setNotifications((current) => current.map((notification) => ({ ...notification, readAt })))
+      setError('')
+    } catch (cause) {
+      setError(getErrorMessage(cause))
+    }
+  }
+
+  const openNotification = async (notification) => {
+    if (!notification.readAt) {
+      try {
+        const { data } = await api.patch(`/notifications/${notification._id}/read`)
+        setNotifications((current) => current.map((item) => item._id === notification._id ? data.notification : item))
+        setError('')
+      } catch (cause) {
+        setError(getErrorMessage(cause))
+        return
+      }
+    }
+    setOpen(false)
+    onNavigate(notification.destination)
+  }
+
+  return (
+    <div className="notification-menu" ref={menuRef} onKeyDown={(event) => { if (event.key === 'Escape') setOpen(false) }}>
+      <button
+        className="icon-button notification-button"
+        aria-label={`Notifications${unreadCount ? `, ${unreadCount} unread` : ''}`}
+        aria-expanded={open}
+        onClick={() => {
+          setOpen((current) => !current)
+          loadNotifications(true)
+        }}
+      >
+        <Bell size={18} />
+        {unreadCount > 0 && <span className="notification-badge">{unreadCount > 9 ? '9+' : unreadCount}</span>}
+      </button>
+      {open && <section className="notification-panel" aria-label="Notifications">
+        <div className="notification-panel-heading">
+          <div><h2>Notifications</h2><span>{unreadCount ? `${unreadCount} unread` : 'You’re all caught up'}</span></div>
+          {unreadCount > 0 && <button className="text-link" onClick={markAllRead}>Mark all read</button>}
+        </div>
+        {error && <div className="notification-error" role="alert">{error}<button className="text-link" onClick={() => loadNotifications(true)}>Try again</button></div>}
+        {loading ? <div className="notification-empty">Loading notifications…</div> : notifications.length === 0
+          ? <div className="notification-empty">No notifications yet.</div>
+          : <div className="notification-list">{notifications.map((notification) => (
+            <button
+              key={notification._id}
+              className={`notification-item ${notification.readAt ? '' : 'notification-unread'}`}
+              onClick={() => openNotification(notification)}
+            >
+              <span className="notification-item-dot" />
+              <span className="notification-item-copy">
+                <strong>{notification.title}</strong>
+                <span>{notification.message}</span>
+                <time dateTime={notification.createdAt}>{new Date(notification.createdAt).toLocaleString()}</time>
+              </span>
+            </button>
+          ))}</div>}
+      </section>}
+    </div>
+  )
+}
+
+function FavoritesPage({ user, onToast }) {
+  const [homes, setHomes] = useState([])
+  const [loading, setLoading] = useState(true)
+  const [error, setError] = useState('')
+  const [pendingIds, setPendingIds] = useState(() => new Set())
+  const [detailHome, setDetailHome] = useState(null)
+  const [selectedHome, setSelectedHome] = useState(null)
+  const [applicationMessage, setApplicationMessage] = useState('')
+  const [applicationMoveInDate, setApplicationMoveInDate] = useState('')
+  const [applicationError, setApplicationError] = useState('')
+  const [applying, setApplying] = useState(false)
+
+  useEffect(() => {
+    let active = true
+    api.get('/favorites')
+      .then(({ data }) => { if (active) setHomes(data.data ?? []) })
+      .catch((cause) => { if (active) setError(getErrorMessage(cause)) })
+      .finally(() => { if (active) setLoading(false) })
+    return () => { active = false }
+  }, [])
+
+  const removeFavorite = async (home) => {
+    const unitId = String(home._id)
+    setPendingIds((current) => new Set(current).add(unitId))
+    try {
+      await api.delete(`/favorites/${unitId}`)
+      setHomes((current) => current.filter((item) => String(item._id) !== unitId))
+      onToast('Removed from saved homes.')
+    } catch (cause) {
+      onToast(getErrorMessage(cause))
+    } finally {
+      setPendingIds((current) => {
+        const next = new Set(current)
+        next.delete(unitId)
+        return next
+      })
+    }
+  }
+
+  const continueToApplication = () => {
+    if (!detailHome) return
+    if (user.role?.toLowerCase() !== 'tenant') {
+      onToast('Only tenant accounts can apply for a home.')
+      return
+    }
+    setApplicationError('')
+    setSelectedHome(detailHome)
+    setDetailHome(null)
+  }
+
+  const submitApplication = async (event) => {
+    event.preventDefault()
+    if (!selectedHome) return
+    if (applicationMoveInDate <= new Date().toISOString().slice(0, 10)) {
+      setApplicationError('Choose a move-in date in the future.')
+      return
+    }
+    setApplying(true)
+    setApplicationError('')
+    try {
+      await api.post('/applications', {
+        unitId: selectedHome._id,
+        moveInDate: applicationMoveInDate,
+        occupants: 1,
+        message: applicationMessage.trim(),
+      })
+      setSelectedHome(null)
+      setApplicationMessage('')
+      setApplicationMoveInDate('')
+      onToast('Your application has been submitted. You can track its progress in your workspace.')
+    } catch (cause) {
+      setApplicationError(getErrorMessage(cause))
+    } finally {
+      setApplying(false)
+    }
+  }
+
+  return (
+    <div className="content-wrap resource-wrap favorites-wrap">
+      <div className="welcome-row resource-header">
+        <div><div className="eyebrow"><span className="live-dot" /> YOUR COLLECTION</div><h1>Saved homes</h1><p className="welcome-subtitle">The rental homes you’ve saved for later.</p></div>
+      </div>
+      {error && <div className="request-state" role="alert"><span>{error}</span><button className="text-link" onClick={() => { setError(''); setLoading(true); api.get('/favorites').then(({ data }) => setHomes(data.data ?? [])).catch((cause) => setError(getErrorMessage(cause))).finally(() => setLoading(false)) }}>Try again</button></div>}
+      {loading ? <div className="listing-loading"><span className="spinner" /> Loading saved homes…</div>
+        : error ? null
+          : homes.length === 0 ? <EmptyState title="No saved homes yet" text="Tap the heart on a rental listing to keep it here." />
+            : <div className="home-grid">{homes.map((home) => {
+              const isAvailable = home.propertyId?.isActive !== false && ['vacant', 'available'].includes(home.status)
+              const unitId = String(home._id)
+              return               <HomeCard
+                key={unitId}
+                home={home}
+                isFavorite
+                favoritePending={pendingIds.has(unitId)}
+                canFavorite
+                onClick={() => {
+                  if (isAvailable) setDetailHome(home)
+                  else onToast('This saved home is no longer available.')
+                }}
+                onToggleFavorite={() => removeFavorite(home)}
+                isAvailable={isAvailable}
+              />
+            })}</div>}
+      {detailHome && <HomeDetailsDialog key={detailHome._id} home={detailHome} onClose={() => setDetailHome(null)} onApply={continueToApplication} />}
+      {selectedHome && <ApplicationDialog
+        home={selectedHome}
+        message={applicationMessage}
+        moveInDate={applicationMoveInDate}
+        error={applicationError}
+        applying={applying}
+        onMessage={setApplicationMessage}
+        onMoveInDate={setApplicationMoveInDate}
+        onClose={() => { setSelectedHome(null); setApplicationError('') }}
+        onSubmit={submitApplication}
+      />}
     </div>
   )
 }
@@ -546,7 +780,7 @@ function ResourcePage({ page, user, onToast }) {
   const performAction = async (item, action) => {
     const id = item._id || item.id
     if (!id) return
-    if (action === 'delete' && !window.confirm('Delete this property? This cannot be undone.')) return
+    if (action === 'delete' && !window.confirm('Permanently delete this property? This cannot be undone. Properties with units or related records cannot be deleted.')) return
     let reason
     if (action === 'void') {
       reason = window.prompt('Why is this payment being voided?')
@@ -584,6 +818,14 @@ function ResourcePage({ page, user, onToast }) {
       else if (page === 'properties') {
         await api.delete(`/properties/${id}`)
         setItems((current) => current.filter((entry) => (entry._id || entry.id) !== id))
+        const remainingTotal = Math.max(0, total - 1)
+        const remainingPages = Math.max(1, Math.ceil(remainingTotal / 10))
+        setTotal(remainingTotal)
+        setTotalPages(remainingPages)
+        if (pageNumber > remainingPages) {
+          setPageNumber(remainingPages)
+          setLoading(true)
+        }
         onToast('Property deleted.')
         return
       } else if (page === 'users') {
@@ -637,7 +879,7 @@ function ResourcePage({ page, user, onToast }) {
     properties: ['Property', 'Address', 'Units', 'Status'],
     applications: ['Applicant', 'Unit', 'Submitted', 'Status'],
     leases: ['Tenant', 'Property / unit', 'Term', 'Status'],
-    payments: ['Tenant', 'Period', 'Date', 'Amount', 'Status'],
+    payments: ['Tenant', 'Reference ID', 'Period', 'Date', 'Amount', 'Status'],
     maintenance: ['Request', 'Property / unit', 'Priority', 'Updated', 'Status'],
     tenants: ['Tenant', 'Contact', 'Property', 'Status'],
     users: ['Name', 'Email', 'Phone', 'Role'],
@@ -658,14 +900,14 @@ function ResourcePage({ page, user, onToast }) {
         {filtersOpen && <form className="filter-panel" onSubmit={applyFilters}>
           {page === 'payments' && <>
             <label>Rent period<input type="month" value={filters.period || ''} onChange={(event) => setFilters((current) => ({ ...current, period: event.target.value }))} /></label>
-            <label>Payment status<select value={filters.status || ''} onChange={(event) => setFilters((current) => ({ ...current, status: event.target.value }))}><option value="">All statuses</option><option value="paid">Paid</option><option value="part-paid">Part-paid</option><option value="overdue">Overdue</option></select></label>
+            <label>Payment status<select value={filters.status || ''} onChange={(event) => setFilters((current) => ({ ...current, status: event.target.value }))}><option value="">All statuses</option><option value="recorded">Recorded</option><option value="void">Void</option></select></label>
             <label>From date<input type="date" value={filters.from || ''} onChange={(event) => setFilters((current) => ({ ...current, from: event.target.value }))} /></label>
             <label>To date<input type="date" value={filters.to || ''} onChange={(event) => setFilters((current) => ({ ...current, to: event.target.value }))} /></label>
           </>}
           {page === 'maintenance' && <>
             <label>Status<select value={filters.status || ''} onChange={(event) => setFilters((current) => ({ ...current, status: event.target.value }))}><option value="">All statuses</option>{['open', 'assigned', 'in_progress', 'resolved', 'closed'].map((status) => <option key={status} value={status}>{titleCase(status.replace('_', ' '))}</option>)}</select></label>
-            <label>Priority<select value={filters.priority || ''} onChange={(event) => setFilters((current) => ({ ...current, priority: event.target.value }))}><option value="">All priorities</option>{['low', 'medium', 'high', 'urgent'].map((priority) => <option key={priority} value={priority}>{titleCase(priority)}</option>)}</select></label>
-            <label>Category<select value={filters.category || ''} onChange={(event) => setFilters((current) => ({ ...current, category: event.target.value }))}><option value="">All categories</option>{['general', 'plumbing', 'electrical', 'appliance', 'structural'].map((category) => <option key={category} value={category}>{titleCase(category)}</option>)}</select></label>
+            <label>Priority<select value={filters.priority || ''} onChange={(event) => setFilters((current) => ({ ...current, priority: event.target.value }))}><option value="">All priorities</option>{['low', 'medium', 'high', 'emergency'].map((priority) => <option key={priority} value={priority}>{priority === 'emergency' ? 'Urgent' : titleCase(priority)}</option>)}</select></label>
+            <label>Category<select value={filters.category || ''} onChange={(event) => setFilters((current) => ({ ...current, category: event.target.value }))}><option value="">All categories</option>{['other', 'plumbing', 'electrical', 'appliance', 'structural', 'pest'].map((category) => <option key={category} value={category}>{category === 'other' ? 'General' : titleCase(category)}</option>)}</select></label>
           </>}
           <button className="button button-primary" type="submit">Apply filters</button><button className="text-link" type="button" onClick={() => { setFilters({}); setActiveFilters({}); setPageNumber(1); setLoading(true); setError(''); setFiltersOpen(false) }}>Clear all</button>
         </form>}
@@ -679,7 +921,23 @@ function ResourcePage({ page, user, onToast }) {
         {!loading && total > 0 && <div className="pagination"><span>Showing {(pageNumber - 1) * 10 + 1}–{Math.min(pageNumber * 10, total)} of {total} {page}</span><div><button aria-label="Previous page" disabled={pageNumber <= 1} onClick={() => { setPageNumber((current) => Math.max(1, current - 1)); setLoading(true); setError('') }}><ChevronLeft size={16} /></button><button className="page-number" aria-current="page">{pageNumber}</button><button aria-label="Next page" disabled={pageNumber >= totalPages} onClick={() => { setPageNumber((current) => Math.min(totalPages, current + 1)); setLoading(true); setError('') }}><ChevronRight size={16} /></button></div></div>}
       </section>
       {(createOpen || editingProperty) && <CreateRecordDialog key={editingProperty?._id || 'new-record'} page={page} initialProperty={editingProperty} saving={saving} error={createError} onClose={() => { setCreateOpen(false); setEditingProperty(null) }} onSubmit={createRecord} />}
-      {unitProperty && <UnitManagerDialog property={unitProperty} onClose={() => setUnitProperty(null)} onToast={onToast} />}
+      {unitProperty && <UnitManagerDialog
+        property={unitProperty}
+        onClose={() => setUnitProperty(null)}
+        onToast={onToast}
+        onUnitsChanged={(units) => {
+          const countedUnits = units.filter((unit) => ['vacant', 'occupied', 'maintenance', 'available', 'rented'].includes(unit.status))
+          const occupiedUnits = countedUnits.filter((unit) => ['occupied', 'rented'].includes(unit.status)).length
+          setItems((current) => current.map((item) => (item._id || item.id) === (unitProperty._id || unitProperty.id)
+            ? {
+                ...item,
+                unitCount: countedUnits.length,
+                occupiedUnits,
+                occupancyRate: countedUnits.length ? Math.round((occupiedUnits / countedUnits.length) * 100) : 0,
+              }
+            : item))
+        }}
+      />}
       {managerProperty && <PropertyManagerDialog
         property={managerProperty}
         onClose={() => setManagerProperty(null)}
@@ -698,11 +956,12 @@ function ResourceCells({ page, item }) {
   const unit = item.unit ?? item.unitId ?? item.leaseId?.unitId ?? {}
   const property = item.property ?? item.propertyId ?? item.leaseId?.propertyId ?? unit.propertyId
   const name = item.name || item.title || tenant?.name || item.applicant?.name || item._id || 'Record'
-  const status = item.status || (page === 'payments' ? (item.voidedAt ? 'Voided' : 'Recorded') : page === 'properties' ? 'Managed' : page === 'users' ? (item.isActive === false ? 'Inactive' : 'Active') : 'Unknown')
+  const propertyImage = item.image || item.images?.[0]
+  const status = item.status || (page === 'payments' ? (item.voidedAt ? 'Voided' : 'Recorded') : page === 'properties' ? (item.isActive === false ? 'Inactive' : 'Managed') : page === 'users' ? (item.isActive === false ? 'Inactive' : 'Active') : 'Unknown')
   const positiveStatus = ['active', 'vacant', 'resolved', 'recorded', 'paid', 'managed'].includes(status.toLowerCase())
   const badge = <span className={`status-pill ${positiveStatus ? 'status-healthy' : 'status-attention'}`}><span />{titleCase(status)}</span>
-  if (page === 'properties') return <><td><div className="property-cell"><div className="property-thumb palm" style={item.image ? { backgroundImage: `url("${item.image}")` } : undefined} /><strong>{name}</strong></div></td><td>{formatAddress(item.address) || item.region || '—'}</td><td>{item.unitCount ?? item.units?.length ?? '—'}</td><td>{badge}</td></>
-  if (page === 'payments') return <><td>{tenant?.name || 'Tenant'}</td><td>{item.period || formatDate(item.dueDate)}</td><td>{formatDate(item.paymentDate || item.paidAt)}</td><td>{money(item.amount)}</td><td>{badge}</td></>
+  if (page === 'properties') return <><td><div className="property-cell"><div className="property-thumb palm" style={propertyImage ? { backgroundImage: `url("${propertyImage}")` } : undefined} /><strong>{name}</strong></div></td><td>{formatAddress(item.address) || item.region || '—'}</td><td>{item.unitCount ?? item.units?.length ?? '—'}</td><td>{badge}</td></>
+  if (page === 'payments') return <><td>{tenant?.name || 'Tenant'}</td><td>{item.referenceId || (item._id ? `IH-PAY-${String(item._id).toUpperCase()}` : '—')}</td><td>{item.period || formatDate(item.dueDate)}</td><td>{formatDate(item.paymentDate || item.paidAt)}</td><td>{money(item.amount)}</td><td>{badge}</td></>
   if (page === 'applications') return <><td>{tenant?.name || name}</td><td>{unit.unitNumber || '—'}</td><td>{formatDate(item.createdAt)}</td><td>{badge}</td></>
   if (page === 'leases') return <><td>{tenant?.name || 'Tenant'}</td><td>{property?.name || unit.unitNumber || '—'}</td><td>{formatDate(item.startDate)} – {formatDate(item.endDate)}</td><td>{badge}</td></>
   if (page === 'maintenance') return <><td><div className="maintenance-title"><strong>{name}</strong><span>{item.category || 'General repair'}</span></div></td><td>{property?.name || unit.unitNumber || '—'}</td><td><span className={`priority-text ${item.priority?.toLowerCase()}`}>{titleCase(item.priority || 'Normal')}</span></td><td>{formatDate(item.updatedAt || item.createdAt)}</td><td>{badge}</td></>
@@ -711,12 +970,19 @@ function ResourceCells({ page, item }) {
 }
 
 function ResourceActions({ page, item, user, onAction }) {
-  const status = (item.status || '').toLowerCase()
+  const status = (item.status || '').toLowerCase().replace(/_/g, ' ')
   const isTenant = user.role?.toLowerCase() === 'tenant'
+  const currentUserId = user._id || user.id
+  const isCurrentUser = page === 'users'
+    && currentUserId != null
+    && String(item._id || item.id) === String(currentUserId)
   const actions = []
   if (page === 'applications') {
-    if (isTenant && ['submitted', 'pending'].includes(status)) actions.push({ label: 'Withdraw', action: 'withdraw' })
-    if (!isTenant && ['submitted', 'under review', 'pending'].includes(status)) {
+    if (isTenant && ['submitted', 'under review', 'pending'].includes(status)) actions.push({ label: 'Withdraw', action: 'withdraw' })
+    if (!isTenant && ['submitted', 'pending'].includes(status)) {
+      actions.push({ label: 'Start review', action: 'under_review' }, { label: 'Reject', action: 'Rejected' })
+    }
+    if (!isTenant && status === 'under review') {
       actions.push({ label: 'Approve', action: 'Approved' }, { label: 'Reject', action: 'Rejected' })
     }
   }
@@ -737,8 +1003,8 @@ function ResourceActions({ page, item, user, onAction }) {
     if (user.role?.toLowerCase() === 'admin') actions.push({ label: 'Assign manager', action: 'assign-manager' })
     actions.push({ label: 'Edit', action: 'edit' }, { label: 'Units', action: 'units' }, { label: 'Delete', action: 'delete' })
   }
-  if (page === 'users' && user.role?.toLowerCase() === 'admin') actions.push({ label: item.isActive === false ? 'Activate' : 'Deactivate', action: item.isActive === false ? 'activate-user' : 'deactivate-user' })
-  if (!actions.length) return <span className="no-row-action">—</span>
+  if (page === 'users' && user.role?.toLowerCase() === 'admin' && !isCurrentUser) actions.push({ label: item.isActive === false ? 'Activate' : 'Deactivate', action: item.isActive === false ? 'activate-user' : 'deactivate-user' })
+  if (!actions.length) return <span className="no-row-action">{isCurrentUser ? 'Current account' : '—'}</span>
   return <div className="row-actions">{actions.map(({ label, action }) => <button key={action} className={`row-action-button ${['Reject', 'Terminate', 'Void', 'Delete', 'Deactivate'].includes(label) ? 'danger' : ''}`} onClick={() => onAction(action)}>{label}</button>)}</div>
 }
 
@@ -833,7 +1099,7 @@ function CreateRecordDialog({ page, initialProperty, saving, error, onClose, onS
     method: 'cash',
     reference: '',
     title: '',
-    category: 'general',
+    category: 'other',
     priority: 'medium',
   }))
   const [options, setOptions] = useState([])
@@ -1010,7 +1276,7 @@ function CreateRecordDialog({ page, initialProperty, saving, error, onClose, onS
           })}</select></label>}
           <label>Request title<input required minLength="5" maxLength="100" value={values.title} onChange={setField('title')} placeholder="e.g. Kitchen sink is leaking" /></label>
           <label>Description<textarea required minLength="20" maxLength="1500" value={values.description} onChange={setField('description')} placeholder="Describe the issue and where it is happening." /></label>
-          <div className="form-row"><label>Category<select value={values.category} onChange={setField('category')}>{['general', 'plumbing', 'electrical', 'appliance', 'structural'].map((category) => <option key={category} value={category}>{titleCase(category)}</option>)}</select></label><label>Priority<select value={values.priority} onChange={setField('priority')}><option value="low">Low</option><option value="medium">Medium</option><option value="high">High</option><option value="urgent">Urgent</option></select></label></div>
+          <div className="form-row"><label>Category<select value={values.category} onChange={setField('category')}>{['other', 'plumbing', 'electrical', 'appliance', 'structural', 'pest'].map((category) => <option key={category} value={category}>{category === 'other' ? 'General' : titleCase(category)}</option>)}</select></label><label>Priority<select value={values.priority} onChange={setField('priority')}><option value="low">Low</option><option value="medium">Medium</option><option value="high">High</option><option value="emergency">Urgent</option></select></label></div>
         </>}
         <button className="button button-primary auth-submit" disabled={saving || imageProcessing || optionsLoading || ((isLease || needsLeases) && options.length === 0)}>{saving ? 'Saving…' : submitLabel} <ArrowRight size={16} /></button>
       </form>
@@ -1029,7 +1295,7 @@ function recordDescription(page) {
   })[page]
 }
 
-function UnitManagerDialog({ property, onClose, onToast }) {
+function UnitManagerDialog({ property, onClose, onToast, onUnitsChanged }) {
   const [units, setUnits] = useState([])
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
@@ -1057,7 +1323,11 @@ function UnitManagerDialog({ property, onClose, onToast }) {
         ? await api.patch(`/units/${editingUnit._id}`, values)
         : await api.post(`/properties/${property._id}/units`, values)
       const unit = response.data.unit ?? response.data.data ?? response.data
-      setUnits((current) => editingUnit ? current.map((item) => item._id === unit._id ? unit : item) : [...current, unit])
+      const updatedUnits = editingUnit
+        ? units.map((item) => item._id === unit._id ? unit : item)
+        : [...units, unit]
+      setUnits(updatedUnits)
+      onUnitsChanged(updatedUnits)
       setEditorOpen(false)
       setEditingUnit(null)
       onToast('Unit saved successfully.')
@@ -1072,7 +1342,9 @@ function UnitManagerDialog({ property, onClose, onToast }) {
     if (!window.confirm(`Delete unit ${unit.unitNumber}?`)) return
     try {
       await api.delete(`/units/${unit._id}`)
-      setUnits((current) => current.filter((entry) => entry._id !== unit._id))
+      const updatedUnits = units.filter((entry) => entry._id !== unit._id)
+      setUnits(updatedUnits)
+      onUnitsChanged(updatedUnits)
       onToast('Unit deleted.')
     } catch (cause) {
       setError(getErrorMessage(cause))
@@ -1120,7 +1392,7 @@ function UnitEditor({ unit, saving, onClose, onSubmit }) {
     event.preventDefault()
     const rent = Number(values.monthlyRent)
     const deposit = Number(values.securityDeposit)
-    if (!Number.isFinite(rent) || rent <= 0 || !Number.isFinite(deposit) || deposit < 0 || rent * 100 % 1 !== 0 || deposit * 100 % 1 !== 0) {
+    if (!Number.isFinite(rent) || rent <= 0 || !Number.isFinite(deposit) || deposit <= 0 || rent * 100 % 1 !== 0 || deposit * 100 % 1 !== 0) {
       setError('Rent must be positive and rent/deposit may have at most two decimal places.')
       return
     }
@@ -1144,7 +1416,7 @@ function UnitEditor({ unit, saving, onClose, onSubmit }) {
       <form className="auth-form record-form" onSubmit={submit}>
         <div className="form-row"><label>Unit number<input required maxLength="30" value={values.unitNumber} onChange={setField('unitNumber')} /></label><label>Bedrooms<input required type="number" min="0" max="10" step="1" value={values.bedrooms} onChange={setField('bedrooms')} /></label></div>
         <div className="form-row"><label>Bathrooms<input required type="number" min="0" max="10" step="0.5" value={values.bathrooms} onChange={setField('bathrooms')} /></label><label>Square feet <span className="field-note">(optional)</span><input type="number" min="0" value={values.squareFeet} onChange={setField('squareFeet')} /></label></div>
-        <div className="form-row"><label>Monthly rent (TTD)<input required type="number" min="0.01" step="0.01" value={values.monthlyRent} onChange={setField('monthlyRent')} /></label><label>Security deposit (TTD)<input required type="number" min="0" step="0.01" value={values.securityDeposit} onChange={setField('securityDeposit')} /></label></div>
+        <div className="form-row"><label>Monthly rent (TTD)<input required type="number" min="0.01" step="0.01" value={values.monthlyRent} onChange={setField('monthlyRent')} /></label><label>Security deposit (TTD)<input required type="number" min="0.01" step="0.01" value={values.securityDeposit} onChange={setField('securityDeposit')} /></label></div>
         <label>Availability<select value={values.status} onChange={setField('status')} disabled={['occupied', 'rented'].includes(unit?.status)}><option value="vacant">Vacant</option><option value="maintenance">Under maintenance</option><option value="inactive">Inactive</option>{['occupied', 'rented'].includes(unit?.status) && <option value="rented">Occupied (managed by lease)</option>}</select></label>
         <label>Description <span className="field-note">(optional)</span><textarea maxLength="2000" value={values.description} onChange={setField('description')} /></label>
         <button className="button button-primary auth-submit" disabled={saving}>{saving ? 'Saving…' : unit ? 'Save changes' : 'Add unit'} <ArrowRight size={16} /></button>
@@ -1155,6 +1427,8 @@ function UnitEditor({ unit, saving, onClose, onSubmit }) {
 
 function PublicSite({ user, initialSearch, onWorkspace, onLogin, onRegister, onToast }) {
   const [homes, setHomes] = useState([])
+  const [favoriteUnitIds, setFavoriteUnitIds] = useState([])
+  const [pendingFavoriteIds, setPendingFavoriteIds] = useState(() => new Set())
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
   const [query, setQuery] = useState(initialSearch)
@@ -1174,10 +1448,12 @@ function PublicSite({ user, initialSearch, onWorkspace, onLogin, onRegister, onT
   const [applicationMoveInDate, setApplicationMoveInDate] = useState('')
   const [applicationError, setApplicationError] = useState('')
   const [applying, setApplying] = useState(false)
+  const userId = user?._id || user?.id
+  const canFavorite = user?.role?.toLowerCase() === 'tenant'
 
   useEffect(() => {
     let active = true
-    api.get('/listings', { params: { page: showAllHomes ? listingPage : 1, limit: showAllHomes ? 9 : 6, ...submittedQuery } })
+    api.get('/listings', { params: { page: showAllHomes ? listingPage : 1, limit: showAllHomes ? 3 : 6, ...submittedQuery } })
       .then(({ data }) => {
         const result = data.data ?? data
         if (active) {
@@ -1189,6 +1465,50 @@ function PublicSite({ user, initialSearch, onWorkspace, onLogin, onRegister, onT
       .finally(() => { if (active) setLoading(false) })
     return () => { active = false }
   }, [listingPage, showAllHomes, submittedQuery])
+
+  useEffect(() => {
+    if (!userId || !canFavorite) return undefined
+    let active = true
+    api.get('/favorites')
+      .then(({ data }) => { if (active) setFavoriteUnitIds(data.favoriteUnitIds ?? []) })
+      .catch((cause) => { if (active) onToast(getErrorMessage(cause)) })
+    return () => { active = false }
+  }, [canFavorite, onToast, userId])
+
+  const toggleFavorite = async (home) => {
+    if (!canFavorite) {
+      onToast('Only tenant accounts can save homes.')
+      return
+    }
+    const unitId = String(home._id || home.id || '')
+    if (!unitId) {
+      onToast('This listing could not be saved.')
+      return
+    }
+    if (!user) {
+      onToast('Log in to save homes to your favorites.')
+      onLogin()
+      return
+    }
+    const isFavorite = favoriteUnitIds.includes(unitId)
+    setPendingFavoriteIds((current) => new Set(current).add(unitId))
+    try {
+      if (isFavorite) await api.delete(`/favorites/${unitId}`)
+      else await api.put(`/favorites/${unitId}`)
+      setFavoriteUnitIds((current) => isFavorite
+        ? current.filter((savedUnitId) => savedUnitId !== unitId)
+        : [...new Set([...current, unitId])])
+      onToast(isFavorite ? 'Removed from favorites.' : 'Saved to favorites.')
+    } catch (cause) {
+      onToast(getErrorMessage(cause))
+    } finally {
+      setPendingFavoriteIds((current) => {
+        const next = new Set(current)
+        next.delete(unitId)
+        return next
+      })
+    }
+  }
 
   const submitSearch = (event) => {
     event.preventDefault()
@@ -1292,7 +1612,7 @@ function PublicSite({ user, initialSearch, onWorkspace, onLogin, onRegister, onT
       <main>
         <section className="public-hero" id="home">
           <div className="hero-copy">
-            <div className="eyebrow hero-eyebrow"><span className="live-dot" /> A BETTER WAY TO FIND YOUR PLACE</div>
+            <div className="eyebrow hero-eyebrow"><Sparkles size={10} className="hero-eyebrow-sparkle" /> A BETTER WAY TO FIND YOUR PLACE</div>
             <h1>Find a place<br />to <span>feel at home.</span></h1>
             <p>Thoughtful rentals, trusted people, and an easier way to make your next move in Trinidad & Tobago.</p>
             <div className="hero-trust"><div className="trust-avatars"><span>AM</span><span>JW</span><span>SR</span><span>+</span></div><div><strong>A little more peace of mind.</strong><span>Trusted local property management</span></div></div>
@@ -1300,7 +1620,7 @@ function PublicSite({ user, initialSearch, onWorkspace, onLogin, onRegister, onT
           <div className="hero-visual">
             <div className="hero-image hero-home" />
             <div className="floating-note"><div className="note-icon"><Check size={15} /></div><div><strong>Home, made simple</strong><span>From search to move-in</span></div></div>
-            <div className="hero-location"><span className="location-dot" /> TRINIDAD & TOBAGO</div>
+            <div className="hero-location"><MapPin size={11} className="hero-location-pin" /> TRINIDAD & TOBAGO</div>
           </div>
         </section>
         <section className="search-card" id="homes">
@@ -1320,7 +1640,18 @@ function PublicSite({ user, initialSearch, onWorkspace, onLogin, onRegister, onT
           <div className="featured-heading"><div><div className="eyebrow">A PLACE FOR EVERY KIND OF NEXT</div><h2>{showAllHomes ? 'All available homes' : 'Places you might love'}</h2><p>{showAllHomes ? 'Browse every available rental.' : 'Discover welcoming spaces, ready when you are.'}</p></div><button className="text-link" onClick={toggleExploreHomes}>{showAllHomes ? 'Show featured homes' : 'Explore all homes'} <ArrowRight size={15} /></button></div>
           {error && <div className="listing-error"><span>{error}</span><button onClick={() => setSubmittedQuery({ ...submittedQuery, refresh: Date.now() })}>Try again</button></div>}
           {loading && homes.length === 0 ? <div className="listing-loading"><span className="spinner" /> Finding available homes…</div> : error ? null : shownHomes.length === 0 ? <EmptyState title="No homes found" text="Try changing your search or check back soon for new listings." /> : (
-            <div className="home-grid">{(showAllHomes ? shownHomes : shownHomes.slice(0, 3)).map((home, index) => <HomeCard key={home._id || home.id || home.name || index} home={home} index={index} onClick={() => setDetailHome(home)} />)}</div>
+            <div className="home-grid">{(showAllHomes ? shownHomes : shownHomes.slice(0, 3)).map((home, index) => {
+              const unitId = String(home._id || home.id || '')
+              return <HomeCard
+                key={unitId || home.name || index}
+                home={home}
+                isFavorite={favoriteUnitIds.includes(unitId)}
+                favoritePending={pendingFavoriteIds.has(unitId)}
+                canFavorite={canFavorite}
+                onClick={() => setDetailHome(home)}
+                onToggleFavorite={() => toggleFavorite(home)}
+              />
+            })}</div>
           )}
           {showAllHomes && !error && listingPageCount > 1 && <div className="pagination listing-pagination">
             <span aria-live="polite">Page {listingPage} of {listingPageCount}</span>
@@ -1344,7 +1675,7 @@ function PublicSite({ user, initialSearch, onWorkspace, onLogin, onRegister, onT
   )
 }
 
-function HomeCard({ home, index, onClick }) {
+function HomeCard({ home, isFavorite, favoritePending, canFavorite = false, isAvailable = true, onClick, onToggleFavorite }) {
   const property = home.property ?? home.propertyId ?? home.unit?.propertyId ?? {}
   const name = property.name || home.propertyName || home.name || 'Rental home'
   const address = formatAddress(property.address) || formatAddress(home.address) || home.location || property.region || 'Trinidad & Tobago'
@@ -1353,8 +1684,20 @@ function HomeCard({ home, index, onClick }) {
   const bathrooms = home.bathrooms ?? home.unit?.bathrooms
   const rent = home.monthlyRent ?? home.rent
   return <article className="home-card">
-    <button className={`home-card-image ${['savannah', 'cedar', 'haven'][index % 3]}`} style={image ? { backgroundImage: `url("${image}")` } : undefined} aria-label={`View ${name}`} onClick={onClick}><span className="image-tag">AVAILABLE NOW</span><span className="favorite-button" aria-hidden="true"><Heart size={13} /></span></button>
-    <div className="home-card-body"><div className="home-card-top"><span className="home-region"><span className="location-dot" /> {address.split(',').slice(-2).join(',').trim()}</span><div className="home-price"><strong>{rent == null ? '—' : money(rent)}</strong><span>/ month</span></div></div>
+    <div className="home-card-visual">
+      <button className="home-card-image" style={image ? { backgroundImage: `url("${image}")` } : undefined} aria-label={`View ${name}`} onClick={onClick}><span className={`image-tag ${isAvailable ? '' : 'image-tag-unavailable'}`}>{isAvailable ? 'AVAILABLE NOW' : 'UNAVAILABLE'}</span></button>
+      {canFavorite && <button
+        type="button"
+        className={`favorite-button ${isFavorite ? 'is-favorite' : ''}`}
+        aria-label={isFavorite ? `Remove ${name} from favorites` : `Save ${name} to favorites`}
+        aria-pressed={isFavorite}
+        disabled={favoritePending}
+        onClick={onToggleFavorite}
+      >
+        <Heart size={13} />
+      </button>}
+    </div>
+    <div className="home-card-body"><div className="home-card-top"><span className="home-region"><MapPin size={11} className="home-region-pin" /><span className="home-region-text">{address.split(',').slice(-2).join(',').trim()}</span></span><div className="home-price"><strong>{rent == null ? '—' : money(rent)}</strong><span>/ month</span></div></div>
       <button className="home-title" onClick={onClick}>{name}</button><p className="home-address">{address}</p>            <div className="home-card-divider" /><div className="home-details"><span><Home size={15} /> {bedrooms ?? '—'} beds</span><span><Bath size={14} /> {bathrooms ?? '—'} baths</span><span><RulerCombined size={14} /> Managed home</span></div><button className="apply-home-button" onClick={onClick}>View details <ArrowRight size={14} /></button>
     </div>
   </article>

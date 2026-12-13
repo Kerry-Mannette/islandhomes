@@ -27,7 +27,8 @@ const [
   { paymentRecordSchema, paymentQuerySchema, buildPaymentFilter, applyPaymentVoid },
   { maintenanceQuerySchema, buildMaintenanceFilter, canTransitionMaintenance },
   { tenantQuerySchema, buildTenantFilter },
-  { propertyBodySchema }
+  { propertyBodySchema },
+  { createNotification }
 ] = await Promise.all([
   import('../src/app.js'),
   import('../src/models/User.js'),
@@ -46,7 +47,8 @@ const [
   import('../src/routes/payments.js'),
   import('../src/routes/maintenance.js'),
   import('../src/routes/tenants.js'),
-  import('../src/routes/properties.js')
+  import('../src/routes/properties.js'),
+  import('../src/utils/notifications.js')
 ]);
 
 test('property photos accept only bounded JPEG data URLs', () => {
@@ -77,6 +79,66 @@ test('property galleries accept at most four bounded JPEG data URLs', () => {
 test('public listing details reject malformed unit ids', async () => {
   const response = await request(app).get('/api/v1/listings/not-an-id');
   assert.equal(response.status, 400);
+});
+
+test('public listing cards cycle through gallery photos for units at the same property', async () => {
+  const originals = {
+    propertyFind: Property.find,
+    unitFind: Unit.find,
+    unitCountDocuments: Unit.countDocuments
+  };
+  const propertyId = new mongoose.Types.ObjectId();
+  const unitIds = Array.from({ length: 3 }, () => new mongoose.Types.ObjectId());
+  const photos = [
+    'data:image/jpeg;base64,SGVsbG8=',
+    'data:image/jpeg;base64,V29ybGQ=',
+    'data:image/jpeg;base64,UGhvdG8='
+  ];
+  let propertyFindCalls = 0;
+  Property.find = () => {
+    propertyFindCalls += 1;
+    if (propertyFindCalls === 1) return { select: async () => [{ _id: propertyId }] };
+    return {
+      select() { return this; },
+      slice: async (field, count) => {
+        assert.equal(field, 'images');
+        assert.equal(count, 4);
+        return [{
+        _id: propertyId,
+        toObject() {
+          return {
+            _id: propertyId,
+            name: 'Gallery property',
+            images: photos
+          };
+        }
+        }];
+      }
+    };
+  };
+  Unit.find = () => ({
+    sort() { return this; },
+    skip() { return this; },
+    limit: async () => unitIds.map((_id) => ({
+      _id,
+      status: 'vacant',
+      propertyId,
+      toObject() { return { _id, status: 'vacant', propertyId }; }
+    }))
+  });
+  Unit.countDocuments = async () => unitIds.length;
+
+  try {
+    const response = await request(app).get('/api/v1/listings');
+    assert.equal(response.status, 200);
+    const assignedPhotos = response.body.data.map(({ propertyId: propertyData }) => propertyData.image);
+    assert.equal(new Set(assignedPhotos).size, photos.length);
+    assert.deepEqual(new Set(assignedPhotos), new Set(photos));
+  } finally {
+    Property.find = originals.propertyFind;
+    Unit.find = originals.unitFind;
+    Unit.countDocuments = originals.unitCountDocuments;
+  }
 });
 
 test('public listing details return gallery data only for an available unit and active property', async () => {
@@ -160,6 +222,203 @@ test('protected routes reject requests without a token', async () => {
   assert.equal(response.body.error.message, 'Authentication required');
 });
 
+test('notifications are capped on user records and excluded from normal user JSON', async () => {
+  const originalUpdateOne = User.updateOne;
+  const recipientId = new mongoose.Types.ObjectId();
+  let observedFilter;
+  let observedUpdate;
+  let observedOptions;
+  User.updateOne = async (filter, update, options) => {
+    observedFilter = filter;
+    observedUpdate = update;
+    observedOptions = options;
+    return { matchedCount: 1 };
+  };
+  try {
+    const notification = await createNotification({
+      recipientId,
+      type: 'application_submitted',
+      title: 'New rental application',
+      message: 'Taylor Tenant applied for Palm Court, unit A1.',
+      destination: 'applications',
+      resourceId: new mongoose.Types.ObjectId()
+    });
+    assert.equal(String(observedFilter._id), String(recipientId));
+    assert.equal(observedUpdate.$push.notifications.$slice, -50);
+    assert.equal(observedUpdate.$push.notifications.$each[0]._id.toString(), notification._id.toString());
+    assert.deepEqual(observedOptions, { timestamps: false });
+
+    const user = new User({
+      name: 'Taylor Tenant',
+      email: 'taylor@example.com',
+      passwordHash: 'not-a-real-password-hash',
+      favoriteUnitIds: [notification.resourceId],
+      notifications: [notification]
+    });
+    assert.equal(user.toJSON().notifications, undefined);
+    assert.equal(user.toJSON().favoriteUnitIds, undefined);
+  } finally {
+    User.updateOne = originalUpdateOne;
+  }
+});
+
+test('notification feed and read actions are scoped to the authenticated user', async () => {
+  const originals = [
+    [User, 'findById', User.findById],
+    [User, 'findOne', User.findOne],
+    [User, 'updateOne', User.updateOne]
+  ];
+  const userId = new mongoose.Types.ObjectId();
+  const otherUserId = new mongoose.Types.ObjectId();
+  const notificationId = new mongoose.Types.ObjectId();
+  const notification = {
+    _id: notificationId,
+    type: 'lease_activated',
+    title: 'Lease activated',
+    message: 'Your lease is now active.',
+    destination: 'leases',
+    resourceId: new mongoose.Types.ObjectId(),
+    readAt: null,
+    createdAt: new Date()
+  };
+  let observedUpdateFilter;
+  User.findById = (id) => ({
+    select(fields) {
+      if (fields.startsWith('-passwordHash')) {
+        return Promise.resolve({ _id: id, role: 'tenant', isActive: true });
+      }
+      return {
+        lean: async () => String(id) === String(userId) ? { notifications: [notification] } : null
+      };
+    }
+  });
+  User.updateOne = async (filter) => {
+    observedUpdateFilter = filter;
+    return { matchedCount: String(filter._id) === String(userId) ? 1 : 0 };
+  };
+  User.findOne = () => ({
+    select() {
+      return {
+        lean: async () => ({
+          notifications: [{ ...notification, readAt: new Date() }]
+        })
+      };
+    }
+  });
+
+  try {
+    const token = (id) => jwt.sign({ sub: String(id) }, process.env.JWT_SECRET);
+    const feed = await request(app).get('/api/v1/notifications').set('Authorization', `Bearer ${token(userId)}`);
+    assert.equal(feed.status, 200);
+    assert.equal(feed.body.unreadCount, 1);
+    assert.equal(String(feed.body.data[0]._id), String(notificationId));
+
+    const marked = await request(app)
+      .patch(`/api/v1/notifications/${notificationId}/read`)
+      .set('Authorization', `Bearer ${token(userId)}`);
+    assert.equal(marked.status, 200);
+    assert.ok(marked.body.notification.readAt);
+    assert.equal(String(observedUpdateFilter._id), String(userId));
+
+    const forbiddenLookup = await request(app)
+      .patch(`/api/v1/notifications/${notificationId}/read`)
+      .set('Authorization', `Bearer ${token(otherUserId)}`);
+    assert.equal(forbiddenLookup.status, 404);
+    assert.equal(String(observedUpdateFilter._id), String(otherUserId));
+  } finally {
+    for (const [model, key, original] of originals) model[key] = original;
+  }
+});
+
+test('favorites persist on the authenticated user and only available listings can be saved', async () => {
+  const originals = [
+    [User, 'findById', User.findById],
+    [User, 'updateOne', User.updateOne],
+    [Unit, 'find', Unit.find],
+    [Unit, 'findById', Unit.findById]
+  ];
+  const userId = new mongoose.Types.ObjectId();
+  const unitId = new mongoose.Types.ObjectId();
+  const propertyId = new mongoose.Types.ObjectId();
+  let unitStatus = 'vacant';
+  let userRole = 'tenant';
+  const updates = [];
+  let populateOptions;
+  let observedFavoriteFilter;
+  User.findById = () => ({
+    select(fields) {
+      if (fields.includes('-passwordHash')) {
+        return Promise.resolve({ _id: userId, role: userRole, isActive: true });
+      }
+      return { lean: async () => ({ favoriteUnitIds: [unitId] }) };
+    }
+  });
+  User.updateOne = async (filter, update, options) => {
+    updates.push({ filter, update, options });
+    return { matchedCount: 1 };
+  };
+  Unit.find = (filter) => {
+    observedFavoriteFilter = filter;
+    return {
+      populate() { return this; },
+      lean: async () => [{
+        _id: unitId,
+        status: 'vacant',
+        monthlyRent: 4500,
+        propertyId: { name: 'Palm Court' }
+      }]
+    };
+  };
+  Unit.findById = () => ({
+    populate: async (options) => {
+      populateOptions = options;
+      return { _id: unitId, status: unitStatus, propertyId: { _id: propertyId } };
+    }
+  });
+
+  try {
+    const token = jwt.sign({ sub: String(userId) }, process.env.JWT_SECRET);
+    const feed = await request(app).get('/api/v1/favorites').set('Authorization', `Bearer ${token}`);
+    assert.equal(feed.status, 200);
+    assert.deepEqual(feed.body.favoriteUnitIds, [String(unitId)]);
+    assert.equal(feed.body.data[0].propertyId.name, 'Palm Court');
+    assert.deepEqual(observedFavoriteFilter._id.$in, [String(unitId)]);
+
+    const saved = await request(app)
+      .put(`/api/v1/favorites/${unitId}`)
+      .set('Authorization', `Bearer ${token}`);
+    assert.equal(saved.status, 200);
+    assert.equal(saved.body.saved, true);
+    assert.deepEqual(populateOptions.match, { isActive: true });
+    assert.deepEqual(updates[0].update, { $addToSet: { favoriteUnitIds: unitId } });
+
+    const removed = await request(app)
+      .delete(`/api/v1/favorites/${unitId}`)
+      .set('Authorization', `Bearer ${token}`);
+    assert.equal(removed.status, 200);
+    assert.equal(removed.body.saved, false);
+    assert.deepEqual(updates[1].update, { $pull: { favoriteUnitIds: String(unitId) } });
+
+    unitStatus = 'occupied';
+    const unavailable = await request(app)
+      .put(`/api/v1/favorites/${unitId}`)
+      .set('Authorization', `Bearer ${token}`);
+    assert.equal(unavailable.status, 404);
+    assert.equal(updates.length, 2);
+
+    userRole = 'admin';
+    const adminFeed = await request(app).get('/api/v1/favorites').set('Authorization', `Bearer ${token}`);
+    const adminSave = await request(app).put(`/api/v1/favorites/${unitId}`).set('Authorization', `Bearer ${token}`);
+    const adminRemove = await request(app).delete(`/api/v1/favorites/${unitId}`).set('Authorization', `Bearer ${token}`);
+    assert.equal(adminFeed.status, 403);
+    assert.equal(adminSave.status, 403);
+    assert.equal(adminRemove.status, 403);
+    assert.equal(updates.length, 2);
+  } finally {
+    for (const [model, key, original] of originals) model[key] = original;
+  }
+});
+
 test('property list includes per-property unit and occupancy metrics', async () => {
   const originals = {
     userFindById: User.findById,
@@ -171,19 +430,33 @@ test('property list includes per-property unit and occupancy metrics', async () 
   const propertyId = new mongoose.Types.ObjectId();
   const emptyPropertyId = new mongoose.Types.ObjectId();
   const properties = [
-    { _id: propertyId, name: 'Occupied property', toObject() { return { _id: this._id, name: this.name }; } },
-    { _id: emptyPropertyId, name: 'Empty property', toObject() { return { _id: this._id, name: this.name }; } }
+    {
+      _id: propertyId, name: 'Occupied property', images: ['gallery-image', 'unused-image'],
+      toObject() { return { _id: this._id, name: this.name, images: this.images.slice(0, 1) }; }
+    },
+    {
+      _id: emptyPropertyId, name: 'Empty property', image: 'main-image',
+      toObject() { return { _id: this._id, name: this.name, image: this.image }; }
+    }
   ];
+  let observedFilter;
   User.findById = () => ({
     select: async () => ({ _id: userId, role: 'landlord', isActive: true })
   });
-  Property.find = () => ({
-    select() { return this; },
-    sort() { return this; },
-    skip() { return this; },
-    limit: async () => properties
-  });
-  Property.countDocuments = async () => properties.length;
+  Property.find = (filter) => {
+    observedFilter = filter;
+    return {
+      select() { return this; },
+      slice(field, count) { assert.equal(field, 'images'); assert.equal(count, 1); return this; },
+      sort() { return this; },
+      skip() { return this; },
+      limit: async () => properties
+    };
+  };
+  Property.countDocuments = async (filter) => {
+    assert.deepEqual(filter, observedFilter);
+    return properties.length;
+  };
   Unit.aggregate = async () => [{ _id: propertyId, unitCount: 8, occupiedUnits: 4 }];
 
   try {
@@ -196,6 +469,9 @@ test('property list includes per-property unit and occupancy metrics', async () 
       response.body.data.map(({ unitCount, occupiedUnits, occupancyRate }) => [unitCount, occupiedUnits, occupancyRate]),
       [[8, 4, 50], [0, 0, 0]]
     );
+    assert.deepEqual(response.body.data.map(({ image }) => image), ['gallery-image', 'main-image']);
+    assert.equal(response.body.data[0].images, undefined);
+    assert.equal(observedFilter.isActive, undefined);
   } finally {
     User.findById = originals.userFindById;
     Property.find = originals.propertyFind;
@@ -204,9 +480,106 @@ test('property list includes per-property unit and occupancy metrics', async () 
   }
 });
 
+test('property search filters names and addresses without overriding manager scope', async () => {
+  const originals = {
+    userFindById: User.findById,
+    propertyFind: Property.find,
+    propertyCountDocuments: Property.countDocuments,
+    unitAggregate: Unit.aggregate
+  };
+  const userId = new mongoose.Types.ObjectId();
+  let observedFilter;
+  User.findById = () => ({
+    select: async () => ({ _id: userId, role: 'landlord', isActive: true })
+  });
+  Property.find = (filter) => {
+    observedFilter = filter;
+    return {
+      slice() { return this; },
+      sort() { return this; },
+      skip() { return this; },
+      limit: async () => []
+    };
+  };
+  Property.countDocuments = async (filter) => {
+    assert.deepEqual(filter, observedFilter);
+    return 0;
+  };
+  Unit.aggregate = async () => [];
+  try {
+    const token = jwt.sign({ sub: String(userId) }, process.env.JWT_SECRET);
+    const response = await request(app)
+      .get('/api/v1/properties?search=P222')
+      .set('Authorization', `Bearer ${token}`);
+    assert.equal(response.status, 200);
+    assert.equal(observedFilter.$or[0].managerId.toString(), String(userId));
+    const searchFilter = observedFilter.$and[0].$or;
+    assert.equal(searchFilter[0].name.test('P222'), true);
+    assert.equal(searchFilter[0].name.test('Harbour Point Apartments'), false);
+
+    const addressResponse = await request(app)
+      .get('/api/v1/properties?search=Port%20of%20Spain')
+      .set('Authorization', `Bearer ${token}`);
+    assert.equal(addressResponse.status, 200);
+    assert.equal(observedFilter.$and[0].$or[3]['address.city'].test('Port of Spain'), true);
+  } finally {
+    User.findById = originals.userFindById;
+    Property.find = originals.propertyFind;
+    Property.countDocuments = originals.propertyCountDocuments;
+    Unit.aggregate = originals.unitAggregate;
+  }
+});
+
+test('property delete removes empty properties and protects linked records', async () => {
+  const originals = {
+    userFindById: User.findById,
+    propertyFindById: Property.findById,
+    unitExists: Unit.exists,
+    leaseExists: Lease.exists,
+    maintenanceExists: MaintenanceRequest.exists
+  };
+  const userId = new mongoose.Types.ObjectId();
+  const propertyId = new mongoose.Types.ObjectId();
+  let deleted = false;
+  const user = { _id: userId, role: 'landlord', isActive: true };
+  const property = {
+    _id: propertyId,
+    managerId: userId,
+    async deleteOne() { deleted = true; }
+  };
+  User.findById = () => ({ select: async () => user });
+  Property.findById = async () => property;
+  Unit.exists = async () => null;
+  Lease.exists = async () => null;
+  MaintenanceRequest.exists = async () => null;
+  try {
+    const token = jwt.sign({ sub: String(userId) }, process.env.JWT_SECRET);
+    const removed = await request(app)
+      .delete(`/api/v1/properties/${propertyId}`)
+      .set('Authorization', `Bearer ${token}`);
+    assert.equal(removed.status, 204);
+    assert.equal(deleted, true);
+
+    deleted = false;
+    Unit.exists = async () => ({ _id: new mongoose.Types.ObjectId() });
+    const blocked = await request(app)
+      .delete(`/api/v1/properties/${propertyId}`)
+      .set('Authorization', `Bearer ${token}`);
+    assert.equal(blocked.status, 409);
+    assert.equal(deleted, false);
+  } finally {
+    User.findById = originals.userFindById;
+    Property.findById = originals.propertyFindById;
+    Unit.exists = originals.unitExists;
+    Lease.exists = originals.leaseExists;
+    MaintenanceRequest.exists = originals.maintenanceExists;
+  }
+});
+
 test('lease payment route records a payment at the documented endpoint', async () => {
   const originals = {
     userFindById: User.findById,
+    userUpdateOne: User.updateOne,
     leaseFindById: Lease.findById,
     unitFindById: Unit.findById,
     propertyFindById: Property.findById,
@@ -218,6 +591,7 @@ test('lease payment route records a payment at the documented endpoint', async (
   const unitId = new mongoose.Types.ObjectId();
   const propertyId = new mongoose.Types.ObjectId();
   let recordedPayment;
+  let createdNotification;
   User.findById = () => ({
     select: async () => ({ _id: userId, role: 'landlord', isActive: true })
   });
@@ -225,8 +599,13 @@ test('lease payment route records a payment at the documented endpoint', async (
   Unit.findById = async () => ({ propertyId });
   Property.findById = async () => ({ _id: propertyId, managerId: userId, isActive: true });
   Payment.create = async (payment) => {
-    recordedPayment = payment;
-    return { _id: new mongoose.Types.ObjectId(), ...payment };
+    recordedPayment = { _id: new mongoose.Types.ObjectId(), ...payment };
+    return recordedPayment;
+  };
+  User.updateOne = async (filter, update) => {
+    createdNotification = update.$push.notifications.$each[0];
+    assert.equal(String(filter._id), String(tenantId));
+    return { matchedCount: 1 };
   };
 
   try {
@@ -238,7 +617,8 @@ test('lease payment route records a payment at the documented endpoint', async (
         amount: 7200,
         paymentDate: '2026-12-12T00:00:00.000Z',
         period: '2026-12',
-        method: 'cash'
+        method: 'cash',
+        reference: 'RCPT-123'
       });
     assert.equal(response.status, 201);
     assert.equal(response.body.payment.amount, 7200);
@@ -247,12 +627,111 @@ test('lease payment route records a payment at the documented endpoint', async (
     assert.equal(String(recordedPayment.recordedBy), String(userId));
     assert.equal(recordedPayment.status, 'recorded');
     assert.equal(recordedPayment.currency, 'TTD');
+    assert.equal(recordedPayment.reference, 'RCPT-123');
+    assert.equal(createdNotification.type, 'payment_recorded');
+    assert.equal(createdNotification.destination, 'payments');
+    assert.equal(String(createdNotification.resourceId), String(recordedPayment._id));
   } finally {
     User.findById = originals.userFindById;
+    User.updateOne = originals.userUpdateOne;
     Lease.findById = originals.leaseFindById;
     Unit.findById = originals.unitFindById;
     Property.findById = originals.propertyFindById;
     Payment.create = originals.paymentCreate;
+  }
+});
+
+test('submitted rental applications notify the property manager', async () => {
+  const originals = [
+    [User, 'findById', User.findById],
+    [User, 'updateOne', User.updateOne],
+    [Application, 'exists', Application.exists],
+    [Application, 'create', Application.create],
+    [Unit, 'findById', Unit.findById],
+    [Property, 'findById', Property.findById]
+  ];
+  const tenantId = new mongoose.Types.ObjectId();
+  const managerId = new mongoose.Types.ObjectId();
+  const unitId = new mongoose.Types.ObjectId();
+  const propertyId = new mongoose.Types.ObjectId();
+  const applicationId = new mongoose.Types.ObjectId();
+  let createdNotification;
+  User.findById = () => ({ select: async () => ({ _id: tenantId, name: 'Taylor Tenant', role: 'tenant', isActive: true }) });
+  User.updateOne = async (filter, update) => {
+    assert.equal(String(filter._id), String(managerId));
+    createdNotification = update.$push.notifications.$each[0];
+    return { matchedCount: 1 };
+  };
+  Application.exists = async () => false;
+  Application.create = async (application) => ({ _id: applicationId, ...application });
+  Unit.findById = async () => ({ _id: unitId, propertyId, status: 'vacant', unitNumber: 'A1' });
+  Property.findById = async () => ({ _id: propertyId, name: 'Palm Court', managerId, isActive: true });
+
+  try {
+    const token = jwt.sign({ sub: String(tenantId) }, process.env.JWT_SECRET);
+    const response = await request(app)
+      .post('/api/v1/applications')
+      .set('Authorization', `Bearer ${token}`)
+      .send({ unitId: String(unitId), message: 'I would like to apply.' });
+    assert.equal(response.status, 201);
+    assert.equal(createdNotification.type, 'application_submitted');
+    assert.match(createdNotification.message, /Taylor Tenant applied for Palm Court, unit A1/);
+    assert.equal(createdNotification.destination, 'applications');
+    assert.equal(String(createdNotification.resourceId), String(applicationId));
+  } finally {
+    for (const [model, key, original] of originals) model[key] = original;
+  }
+});
+
+test('activating a lease notifies its tenant', async () => {
+  const originals = [
+    [User, 'findById', User.findById],
+    [User, 'updateOne', User.updateOne],
+    [Lease, 'findById', Lease.findById],
+    [Lease, 'exists', Lease.exists],
+    [Unit, 'findById', Unit.findById],
+    [Property, 'findById', Property.findById]
+  ];
+  const managerId = new mongoose.Types.ObjectId();
+  const tenantId = new mongoose.Types.ObjectId();
+  const leaseId = new mongoose.Types.ObjectId();
+  const unitId = new mongoose.Types.ObjectId();
+  const propertyId = new mongoose.Types.ObjectId();
+  const lease = {
+    _id: leaseId,
+    tenantId,
+    unitId,
+    status: 'draft',
+    startDate: new Date('2026-12-01T00:00:00.000Z'),
+    endDate: new Date('2027-12-01T00:00:00.000Z'),
+    async save() { return this; }
+  };
+  const unit = { _id: unitId, propertyId, unitNumber: 'A1', status: 'vacant', async save() { return this; } };
+  let createdNotification;
+  User.findById = () => ({ select: async () => ({ _id: managerId, role: 'landlord', isActive: true }) });
+  User.updateOne = async (filter, update) => {
+    assert.equal(String(filter._id), String(tenantId));
+    createdNotification = update.$push.notifications.$each[0];
+    return { matchedCount: 1 };
+  };
+  Lease.findById = async () => lease;
+  Lease.exists = async () => false;
+  Unit.findById = async () => unit;
+  Property.findById = async () => ({ _id: propertyId, name: 'Palm Court', managerId, isActive: true });
+
+  try {
+    const token = jwt.sign({ sub: String(managerId) }, process.env.JWT_SECRET);
+    const response = await request(app)
+      .patch(`/api/v1/leases/${leaseId}/status`)
+      .set('Authorization', `Bearer ${token}`)
+      .send({ status: 'active' });
+    assert.equal(response.status, 200);
+    assert.equal(createdNotification.type, 'lease_activated');
+    assert.match(createdNotification.message, /Palm Court, unit A1/);
+    assert.equal(createdNotification.destination, 'leases');
+    assert.equal(String(createdNotification.resourceId), String(leaseId));
+  } finally {
+    for (const [model, key, original] of originals) model[key] = original;
   }
 });
 
@@ -294,6 +773,32 @@ test('admins can assign an existing property to an active landlord', async () =>
     User.findById = originals.findById;
     User.findOne = originals.findOne;
     Property.findById = originals.propertyFindById;
+  }
+});
+
+test('admins cannot deactivate their own account', async () => {
+  const originalFindById = User.findById;
+  const originalFindByIdAndUpdate = User.findByIdAndUpdate;
+  const adminId = new mongoose.Types.ObjectId();
+  let updateAttempted = false;
+  User.findById = () => ({ select: async () => ({ _id: adminId, role: 'admin', isActive: true }) });
+  User.findByIdAndUpdate = async () => {
+    updateAttempted = true;
+    throw new Error('Self-deactivation should be rejected before updating');
+  };
+
+  try {
+    const token = jwt.sign({ sub: String(adminId) }, process.env.JWT_SECRET);
+    const response = await request(app)
+      .patch(`/api/v1/users/${adminId}`)
+      .set('Authorization', `Bearer ${token}`)
+      .send({ isActive: false });
+    assert.equal(response.status, 403);
+    assert.equal(response.body.error.message, 'You cannot deactivate your own account');
+    assert.equal(updateAttempted, false);
+  } finally {
+    User.findById = originalFindById;
+    User.findByIdAndUpdate = originalFindByIdAndUpdate;
   }
 });
 
@@ -407,9 +912,246 @@ test('applications use documented lower-case states and allow only unit/message 
   assert.deepEqual(applicationBodySchema.parse({ unitId: '0123456789abcdef01234567', message: 'Interested' }), {
     unitId: '0123456789abcdef01234567', message: 'Interested'
   });
-  assert.equal(Application.schema.path('status').enumValues.join(','), 'submitted,under_review,approved,rejected');
+  assert.equal(Application.schema.path('status').enumValues.join(','), 'submitted,under_review,approved,rejected,withdrawn');
   const pendingIndex = Application.schema.indexes().find(([, options]) => options.unique);
   assert.deepEqual(pendingIndex[1].partialFilterExpression.status.$in, ['submitted', 'under_review']);
+});
+
+test('application search filters applicants and rental details within manager scope', async () => {
+  const originals = [
+    [User, 'findById', User.findById],
+    [User, 'distinct', User.distinct],
+    [Property, 'find', Property.find],
+    [Property, 'distinct', Property.distinct],
+    [Unit, 'find', Unit.find],
+    [Unit, 'distinct', Unit.distinct],
+    [Application, 'find', Application.find],
+    [Application, 'countDocuments', Application.countDocuments]
+  ];
+  const managerId = new mongoose.Types.ObjectId();
+  const tenantId = new mongoose.Types.ObjectId();
+  const propertyId = new mongoose.Types.ObjectId();
+  const unitId = new mongoose.Types.ObjectId();
+  let observedFilter;
+  let observedPropertySearch;
+  let observedUnitSearch;
+  User.findById = () => ({ select: async () => ({ _id: managerId, role: 'landlord', isActive: true }) });
+  User.distinct = async (field, filter) => {
+    assert.equal(field, '_id');
+    assert.equal(filter.role, 'tenant');
+    assert.equal(filter.$or[0].name.test('Kerry Mannette'), true);
+    return [tenantId];
+  };
+  Property.find = () => ({ select: async () => [{ _id: propertyId }] });
+  Property.distinct = async (field, filter) => {
+    observedPropertySearch = filter;
+    assert.equal(field, '_id');
+    return [propertyId];
+  };
+  Unit.find = () => ({ select: async () => [{ _id: unitId }] });
+  Unit.distinct = async (field, filter) => {
+    observedUnitSearch = filter;
+    assert.equal(field, '_id');
+    return [unitId];
+  };
+  Application.find = (filter) => {
+    observedFilter = filter;
+    return {
+      populate() { return this; },
+      sort() { return this; },
+      skip() { return this; },
+      limit: async () => []
+    };
+  };
+  Application.countDocuments = async (filter) => {
+    assert.deepEqual(filter, observedFilter);
+    return 0;
+  };
+  try {
+    const token = jwt.sign({ sub: String(managerId) }, process.env.JWT_SECRET);
+    const response = await request(app)
+      .get('/api/v1/applications?search=Kerry&status=approved')
+      .set('Authorization', `Bearer ${token}`);
+    assert.equal(response.status, 200);
+    assert.equal(observedPropertySearch.$and[0].$or[0].managerId.toString(), String(managerId));
+    assert.equal(observedPropertySearch.$and[1].$or[0].name.test('Kerry Property'), true);
+    assert.equal(observedPropertySearch.$and[1].$or[0].name.test('Palm Court'), false);
+    assert.equal(observedUnitSearch.$or[0].unitNumber.test('Kerry'), true);
+    assert.equal(observedFilter.status, 'approved');
+    assert.deepEqual(observedFilter.unitId, { $in: [unitId] });
+    assert.deepEqual(observedFilter.$and[0].$or[0].tenantId.$in, [tenantId]);
+    assert.deepEqual(observedFilter.$and[0].$or[1].unitId.$in, [unitId]);
+  } finally {
+    for (const [model, method, original] of originals) model[method] = original;
+  }
+});
+
+test('tenants can withdraw only their own pending applications', async () => {
+  const originals = { userFindById: User.findById, applicationFindById: Application.findById };
+  const userId = new mongoose.Types.ObjectId();
+  const applicationId = new mongoose.Types.ObjectId();
+  const user = { _id: userId, role: 'tenant', isActive: true };
+  const application = {
+    _id: applicationId,
+    tenantId: userId,
+    status: 'submitted',
+    async save() { return this; },
+    async populate(path) {
+      if (path === 'tenantId') this.tenantId = { _id: userId, name: 'Taylor Tenant' };
+      if (path?.path === 'unitId') this.unitId = { _id: new mongoose.Types.ObjectId(), unitNumber: 'A1' };
+      return this;
+    }
+  };
+  User.findById = () => ({ select: async () => user });
+  Application.findById = async () => application;
+  try {
+    const token = jwt.sign({ sub: String(userId) }, process.env.JWT_SECRET);
+    const withdrawn = await request(app)
+      .post(`/api/v1/applications/${applicationId}/withdraw`)
+      .set('Authorization', `Bearer ${token}`);
+    assert.equal(withdrawn.status, 200);
+    assert.equal(withdrawn.body.application.status, 'withdrawn');
+    assert.equal(withdrawn.body.application.tenantId.name, 'Taylor Tenant');
+
+    application.tenantId = new mongoose.Types.ObjectId();
+    application.status = 'submitted';
+    const forbidden = await request(app)
+      .post(`/api/v1/applications/${applicationId}/withdraw`)
+      .set('Authorization', `Bearer ${token}`);
+    assert.equal(forbidden.status, 403);
+  } finally {
+    User.findById = originals.userFindById;
+    Application.findById = originals.applicationFindById;
+  }
+});
+
+test('application status updates return populated applicant and unit details', async () => {
+  const originals = {
+    userFindById: User.findById,
+    userUpdateOne: User.updateOne,
+    applicationFindById: Application.findById,
+    unitFindById: Unit.findById,
+    propertyFindById: Property.findById
+  };
+  const managerId = new mongoose.Types.ObjectId();
+  const tenantId = new mongoose.Types.ObjectId();
+  const applicationId = new mongoose.Types.ObjectId();
+  const unitId = new mongoose.Types.ObjectId();
+  const propertyId = new mongoose.Types.ObjectId();
+  const application = {
+    _id: applicationId,
+    tenantId,
+    unitId,
+    status: 'under_review',
+    async save() { return this; },
+    async populate(path) {
+      if (path === 'tenantId') this.tenantId = { _id: tenantId, name: 'Taylor Tenant', email: 'taylor@example.com' };
+      if (path?.path === 'unitId') {
+        this.unitId = {
+          _id: unitId,
+          unitNumber: 'A1',
+          propertyId: { _id: propertyId, name: 'Palm Court' }
+        };
+      }
+      return this;
+    }
+  };
+  User.findById = () => ({ select: async () => ({ _id: managerId, role: 'landlord', isActive: true }) });
+  let createdNotification;
+  User.updateOne = async (filter, update) => {
+    assert.equal(String(filter._id), String(tenantId));
+    createdNotification = update.$push.notifications.$each[0];
+    return { matchedCount: 1 };
+  };
+  Application.findById = async () => application;
+  Unit.findById = async () => ({ _id: unitId, propertyId, status: 'vacant' });
+  Property.findById = async () => ({ _id: propertyId, managerId, isActive: true });
+  try {
+    const token = jwt.sign({ sub: String(managerId) }, process.env.JWT_SECRET);
+    const response = await request(app)
+      .patch(`/api/v1/applications/${applicationId}/status`)
+      .set('Authorization', `Bearer ${token}`)
+      .send({ status: 'approved' });
+    assert.equal(response.status, 200, JSON.stringify(response.body));
+    assert.equal(response.body.application.status, 'approved');
+    assert.equal(response.body.application.tenantId.name, 'Taylor Tenant');
+    assert.equal(response.body.application.unitId.unitNumber, 'A1');
+    assert.equal(createdNotification.type, 'application_approved');
+    assert.equal(createdNotification.destination, 'applications');
+    assert.equal(String(createdNotification.resourceId), String(applicationId));
+  } finally {
+    User.findById = originals.userFindById;
+    User.updateOne = originals.userUpdateOne;
+    Application.findById = originals.applicationFindById;
+    Unit.findById = originals.unitFindById;
+    Property.findById = originals.propertyFindById;
+  }
+});
+
+test('maintenance status changes notify the other party', async () => {
+  const originals = [
+    [User, 'findById', User.findById],
+    [User, 'findOne', User.findOne],
+    [User, 'updateOne', User.updateOne],
+    [MaintenanceRequest, 'findById', MaintenanceRequest.findById],
+    [Property, 'findById', Property.findById]
+  ];
+  const managerId = new mongoose.Types.ObjectId();
+  const tenantId = new mongoose.Types.ObjectId();
+  const requestId = new mongoose.Types.ObjectId();
+  const propertyId = new mongoose.Types.ObjectId();
+  const maintenanceRequest = {
+    _id: requestId,
+    tenantId,
+    propertyId,
+    title: 'Leaking kitchen sink',
+    status: 'open',
+    notes: [],
+    async save() { return this; }
+  };
+  let createdNotification;
+  let notificationRecipient;
+  User.findById = (id) => ({
+    select: async () => ({
+      _id: id,
+      role: String(id) === String(tenantId) ? 'tenant' : 'landlord',
+      isActive: true
+    })
+  });
+  User.findOne = async () => ({ _id: managerId, role: 'landlord', isActive: true });
+  User.updateOne = async (filter, update) => {
+    notificationRecipient = filter._id;
+    createdNotification = update.$push.notifications.$each[0];
+    return { matchedCount: 1 };
+  };
+  MaintenanceRequest.findById = async () => maintenanceRequest;
+  Property.findById = async () => ({ _id: propertyId, managerId });
+
+  try {
+    const token = jwt.sign({ sub: String(managerId) }, process.env.JWT_SECRET);
+    const response = await request(app)
+      .patch(`/api/v1/maintenance/${requestId}/status`)
+      .set('Authorization', `Bearer ${token}`)
+      .send({ status: 'assigned' });
+    assert.equal(response.status, 200);
+    assert.equal(String(notificationRecipient), String(tenantId));
+    assert.equal(createdNotification.type, 'maintenance_status');
+    assert.match(createdNotification.message, /Leaking kitchen sink.*assigned/);
+    assert.equal(createdNotification.destination, 'maintenance');
+    assert.equal(String(createdNotification.resourceId), String(requestId));
+
+    maintenanceRequest.status = 'resolved';
+    const tenantToken = jwt.sign({ sub: String(tenantId) }, process.env.JWT_SECRET);
+    const closedResponse = await request(app)
+      .patch(`/api/v1/maintenance/${requestId}/status`)
+      .set('Authorization', `Bearer ${tenantToken}`)
+      .send({ status: 'closed' });
+    assert.equal(closedResponse.status, 200);
+    assert.equal(String(notificationRecipient), String(managerId));
+    assert.match(createdNotification.message, /Leaking kitchen sink.*closed/);
+  } finally {
+    for (const [model, key, original] of originals) model[key] = original;
+  }
 });
 
 test('lease creation validates the accepted alternatives, dates, overlap, and occupancy', () => {
@@ -442,9 +1184,11 @@ test('payment records enforce TTD methods and void history is retained', () => {
     amount: 125.5,
     paymentDate: '2026-12-11',
     period: '2026-12',
-    method: 'bankTransfer'
+    method: 'bankTransfer',
+    reference: '  RCPT-123  '
   };
   assert.equal(paymentRecordSchema.safeParse(goodPayment).success, true);
+  assert.equal(paymentRecordSchema.parse(goodPayment).reference, 'RCPT-123');
   assert.equal(paymentRecordSchema.safeParse({ ...goodPayment, method: 'card' }).success, false);
   assert.equal(paymentRecordSchema.safeParse({ ...goodPayment, amount: 1.999 }).success, false);
   assert.equal(paymentQuerySchema.safeParse({ period: '2026-13' }).success, false);
@@ -456,6 +1200,20 @@ test('payment records enforce TTD methods and void history is retained', () => {
   assert.deepEqual(payment.history[0], {
     action: 'voided', by: 'manager-id', at: when, reason: 'Duplicate entry'
   });
+});
+
+test('payment documents generate a reference ID from their unique record ID', async () => {
+  const payment = new Payment({
+    leaseId: new mongoose.Types.ObjectId(),
+    tenantId: new mongoose.Types.ObjectId(),
+    amount: 125.5,
+    paymentDate: new Date('2026-12-11T00:00:00Z'),
+    period: '2026-12',
+    method: 'cash',
+    recordedBy: new mongoose.Types.ObjectId()
+  });
+  await payment.validate();
+  assert.equal(payment.referenceId, `IH-PAY-${payment._id.toString().toUpperCase()}`);
 });
 
 test('manager list filters are database-queryable and preserve role scope', () => {
@@ -514,9 +1272,13 @@ test('tenant list filters scope managers to lease tenants and admins to all tena
 test('manager tenant search executes a portfolio-scoped Mongo user filter', async () => {
   const managerId = new mongoose.Types.ObjectId();
   const portfolioTenantId = new mongoose.Types.ObjectId();
+  const inactiveTenantId = new mongoose.Types.ObjectId();
   const manager = { _id: managerId, role: 'landlord', isActive: true };
   let observedFilter;
-  const tenantRows = [{ _id: portfolioTenantId, name: 'Alex Tenant', email: 'alex@example.com', role: 'tenant' }];
+  const tenantRows = [
+    { _id: portfolioTenantId, name: 'Alex Tenant', email: 'alex@example.com', role: 'tenant' },
+    { _id: inactiveTenantId, name: 'Alex Former Tenant', email: 'former@example.com', role: 'tenant' }
+  ];
   const activeLeaseRows = [{
     tenantId: portfolioTenantId,
     propertyId: { name: 'Palm Court Apartments' }
@@ -538,8 +1300,8 @@ test('manager tenant search executes a portfolio-scoped Mongo user filter', asyn
   ];
   User.findById = () => ({ select: async () => manager });
   User.find = (filter) => { observedFilter = filter; return fakeQuery; };
-  User.countDocuments = async () => 1;
-  Lease.distinct = async () => [portfolioTenantId];
+  User.countDocuments = async () => 2;
+  Lease.distinct = async () => [portfolioTenantId, inactiveTenantId];
   Lease.find = (filter) => {
     observedLeaseFilter = filter;
     return {
@@ -554,10 +1316,13 @@ test('manager tenant search executes a portfolio-scoped Mongo user filter', asyn
     assert.equal(response.status, 200);
     assert.equal(response.body.data[0].email, 'alex@example.com');
     assert.equal(response.body.data[0].propertyName, 'Palm Court Apartments');
-    assert.deepEqual(observedFilter._id.$in, [portfolioTenantId]);
+    assert.equal(response.body.data[0].status, 'active');
+    assert.equal(response.body.data[1].propertyName, null);
+    assert.equal(response.body.data[1].status, 'inactive');
+    assert.deepEqual(observedFilter._id.$in, [portfolioTenantId, inactiveTenantId]);
     assert.equal(observedFilter.$or[0].name.test('Alex Tenant'), true);
     assert.equal(observedFilter.$or[1].email.test('alex@example.com'), true);
-    assert.deepEqual(observedLeaseFilter.tenantId.$in, [portfolioTenantId]);
+    assert.deepEqual(observedLeaseFilter.tenantId.$in, [portfolioTenantId, inactiveTenantId]);
     assert.equal(observedLeaseFilter.status, 'active');
     assert.ok(observedLeaseFilter.startDate.$lte instanceof Date);
     assert.ok(observedLeaseFilter.endDate.$gt instanceof Date);

@@ -11,9 +11,8 @@
     "start": "node src/server.js",
     "dev": "node --watch src/server.js",
     "seed": "node src/scripts/seed.js",
-    "seed:demo": "node src/scripts/seed-demo.js",
     "test": "node --test",
-    "check": "node --check src/server.js && node --check src/app.js && node --check src/scripts/seed-demo.js"
+    "check": "node --check src/server.js && node --check src/app.js && node --check src/scripts/seed.js"
   },
   "dependencies": {
     "bcryptjs": "^2.4.3",

@@ -9,6 +9,7 @@ import { validate } from '../middleware/validate.js';
 import { ApiError, asyncHandler } from '../utils/apiError.js';
 import { getUnitWithProperty, canManageProperty, managerPropertyFilter } from '../utils/access.js';
 import { getPagination, pageInfo } from '../utils/pagination.js';
+import { createNotification } from '../utils/notifications.js';
 
 const router = Router();
 router.use(authenticate);
@@ -142,13 +143,16 @@ router.patch('/:id/status', validate(z.object({
     throw new ApiError(409, 'Invalid maintenance status transition for this role');
   }
 
+  let property;
   if (req.user.role === 'tenant') {
     if (!request.tenantId.equals(req.user._id) || request.status !== 'resolved') {
       throw new ApiError(403, 'Tenants may only confirm resolution of their own request');
     }
+    property = await Property.findById(request.propertyId);
+    if (!property) throw new ApiError(404, 'Property not found');
     request.closedAt = new Date();
   } else {
-    const property = await Property.findById(request.propertyId);
+    property = await Property.findById(request.propertyId);
     if (!property || !canManageProperty(property, req.user)) throw new ApiError(403, 'You do not manage this property');
     if (req.body.status === 'assigned') {
       const propertyManager = property.managerId || property.ownerId;
@@ -168,6 +172,18 @@ router.patch('/:id/status', validate(z.object({
   if (req.body.note) request.notes.push({ authorId: req.user._id, body: req.body.note });
   request.status = req.body.status;
   await request.save();
+  const recipientId = req.user.role === 'tenant'
+    ? property.managerId || property.ownerId
+    : request.tenantId;
+  const statusLabel = req.body.status.replace(/_/g, ' ');
+  await createNotification({
+    recipientId,
+    type: 'maintenance_status',
+    title: 'Maintenance request updated',
+    message: `"${request.title}" is now ${statusLabel}.`,
+    destination: 'maintenance',
+    resourceId: request._id
+  });
   res.json({ request });
 }));
 

@@ -4,7 +4,7 @@ const applicationSchema = new mongoose.Schema({
   tenantId: { type: mongoose.Schema.Types.ObjectId, ref: 'User', required: true, index: true },
   unitId: { type: mongoose.Schema.Types.ObjectId, ref: 'Unit', required: true, index: true },
   message: { type: String, trim: true, maxlength: 2000 },
-  status: { type: String, enum: ['submitted', 'under_review', 'approved', 'rejected'], default: 'submitted', index: true },
+  status: { type: String, enum: ['submitted', 'under_review', 'approved', 'rejected', 'withdrawn'], default: 'submitted', index: true },
   reviewedBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User' },
   reviewedAt: Date
 }, { timestamps: true });

@@ -71,10 +71,39 @@ router.get('/', validate(z.object({
   unitFilter.propertyId = { $in: properties.map(({ _id }) => _id) };
 
   const [units, total] = await Promise.all([
-    Unit.find(unitFilter).populate({ path: 'propertyId', select: 'name type address amenities description image images.0' }).sort({ monthlyRent: 1, rent: 1, createdAt: -1 }).skip(skip).limit(limit),
+    Unit.find(unitFilter).sort({ monthlyRent: 1, rent: 1, createdAt: -1 }).skip(skip).limit(limit),
     Unit.countDocuments(unitFilter)
   ]);
-  res.json({ data: units, pagination: pageInfo(page, limit, total) });
+  const pagePropertyIds = [...new Set(units.map((unit) => String(unit.propertyId)))];
+  const listingProperties = pagePropertyIds.length
+    ? await Property.find({ _id: { $in: pagePropertyIds } })
+      .select('_id name type address amenities description image')
+      .slice('images', 4)
+    : [];
+  const propertiesById = new Map(listingProperties.map((property) => {
+    const { images, ...propertyData } = property.toObject();
+    const photos = [...new Set([propertyData.image, ...(images ?? [])].filter(Boolean))];
+    return [String(property._id), { propertyData, photos }];
+  }));
+  const nextPhotoIndexByProperty = new Map();
+  const data = units.map((unit) => {
+    const unitData = unit.toObject();
+    const propertyId = String(unitData.propertyId?._id || unitData.propertyId);
+    const listingProperty = propertiesById.get(propertyId);
+    if (!listingProperty) return unitData;
+    const { propertyData, photos } = listingProperty;
+
+    const nextPhotoIndex = nextPhotoIndexByProperty.get(propertyId) ?? 0;
+    nextPhotoIndexByProperty.set(propertyId, nextPhotoIndex + 1);
+    const photoOffset = photos.length
+      ? [...propertyId].reduce((sum, character) => sum + character.charCodeAt(0), 0) % photos.length
+      : 0;
+    const image = photos.length
+      ? photos[(photoOffset + nextPhotoIndex) % photos.length]
+      : undefined;
+    return { ...unitData, propertyId: { ...propertyData, image } };
+  });
+  res.json({ data, pagination: pageInfo(page, limit, total) });
 }));
 
 router.get('/:unitId', validate(z.object({

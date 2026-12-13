@@ -40,7 +40,29 @@ router.get('/', validate(z.object({
     User.find(filter).select('name email phone role createdAt').sort({ name: 1 }).skip(skip).limit(limit),
     User.countDocuments(filter)
   ]);
-  res.json({ data: tenants, pagination: pageInfo(page, limit, total) });
+  const activeLeases = tenants.length
+    ? await Lease.find({
+      tenantId: { $in: tenants.map(({ _id }) => _id) },
+      status: 'active',
+      startDate: { $lte: new Date() },
+      endDate: { $gt: new Date() }
+    }).populate('propertyId', 'name').select('tenantId propertyId')
+    : [];
+  const propertyNamesByTenant = new Map();
+  for (const lease of activeLeases) {
+    const propertyName = lease.propertyId?.name;
+    if (!propertyName) continue;
+    const tenantKey = String(lease.tenantId);
+    const propertyNames = propertyNamesByTenant.get(tenantKey) ?? [];
+    if (!propertyNames.includes(propertyName)) propertyNames.push(propertyName);
+    propertyNamesByTenant.set(tenantKey, propertyNames);
+  }
+  const data = tenants.map((tenant) => {
+    const tenantData = typeof tenant.toObject === 'function' ? tenant.toObject() : tenant;
+    const propertyName = propertyNamesByTenant.get(String(tenant._id))?.join(', ') || null;
+    return { ...tenantData, propertyName };
+  });
+  res.json({ data, pagination: pageInfo(page, limit, total) });
 }));
 
 export default router;

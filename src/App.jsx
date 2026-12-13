@@ -490,7 +490,7 @@ function ResourcePage({ page, user, onToast }) {
   const [unitProperty, setUnitProperty] = useState(null)
   const [managerProperty, setManagerProperty] = useState(null)
   const [editingProperty, setEditingProperty] = useState(null)
-  const endpoint = useMemo(() => ({ properties: '/properties', applications: '/applications', leases: '/leases', payments: '/payments', maintenance: '/maintenance', tenants: '/users?role=tenant', users: '/users' })[page], [page])
+  const endpoint = useMemo(() => ({ properties: '/properties', applications: '/applications', leases: '/leases', payments: '/payments', maintenance: '/maintenance', tenants: '/tenants', users: '/users' })[page], [page])
   const heading = titleCase(page)
 
   useEffect(() => {

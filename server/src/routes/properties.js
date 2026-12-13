@@ -40,7 +40,40 @@ router.get('/', asyncHandler(async (req, res) => {
     Property.find(filter).select('-image -images').sort({ createdAt: -1 }).skip(skip).limit(limit),
     Property.countDocuments(filter)
   ]);
-  res.json({ data: properties, pagination: pageInfo(page, limit, total) });
+  const unitMetrics = properties.length
+    ? await Unit.aggregate([
+      {
+        $match: {
+          propertyId: { $in: properties.map(({ _id }) => _id) },
+          status: { $in: ['vacant', 'occupied', 'maintenance', 'available', 'rented'] }
+        }
+      },
+      {
+        $group: {
+          _id: '$propertyId',
+          unitCount: { $sum: 1 },
+          occupiedUnits: {
+            $sum: { $cond: [{ $in: ['$status', ['occupied', 'rented']] }, 1, 0] }
+          }
+        }
+      }
+    ])
+    : [];
+  const metricsByProperty = new Map(unitMetrics.map(({ _id, unitCount, occupiedUnits }) => [
+    String(_id),
+    { unitCount, occupiedUnits }
+  ]));
+  const data = properties.map((property) => {
+    const metrics = metricsByProperty.get(String(property._id)) ?? { unitCount: 0, occupiedUnits: 0 };
+    return {
+      ...property.toObject(),
+      ...metrics,
+      occupancyRate: metrics.unitCount
+        ? Math.round((metrics.occupiedUnits / metrics.unitCount) * 100)
+        : 0
+    };
+  });
+  res.json({ data, pagination: pageInfo(page, limit, total) });
 }));
 
 router.post('/', authorize('landlord', 'admin'), validate(z.object({

@@ -160,6 +160,50 @@ test('protected routes reject requests without a token', async () => {
   assert.equal(response.body.error.message, 'Authentication required');
 });
 
+test('property list includes per-property unit and occupancy metrics', async () => {
+  const originals = {
+    userFindById: User.findById,
+    propertyFind: Property.find,
+    propertyCountDocuments: Property.countDocuments,
+    unitAggregate: Unit.aggregate
+  };
+  const userId = new mongoose.Types.ObjectId();
+  const propertyId = new mongoose.Types.ObjectId();
+  const emptyPropertyId = new mongoose.Types.ObjectId();
+  const properties = [
+    { _id: propertyId, name: 'Occupied property', toObject() { return { _id: this._id, name: this.name }; } },
+    { _id: emptyPropertyId, name: 'Empty property', toObject() { return { _id: this._id, name: this.name }; } }
+  ];
+  User.findById = () => ({
+    select: async () => ({ _id: userId, role: 'landlord', isActive: true })
+  });
+  Property.find = () => ({
+    select() { return this; },
+    sort() { return this; },
+    skip() { return this; },
+    limit: async () => properties
+  });
+  Property.countDocuments = async () => properties.length;
+  Unit.aggregate = async () => [{ _id: propertyId, unitCount: 8, occupiedUnits: 4 }];
+
+  try {
+    const token = jwt.sign({ sub: String(userId) }, process.env.JWT_SECRET);
+    const response = await request(app)
+      .get('/api/v1/properties?page=1&limit=5')
+      .set('Authorization', `Bearer ${token}`);
+    assert.equal(response.status, 200);
+    assert.deepEqual(
+      response.body.data.map(({ unitCount, occupiedUnits, occupancyRate }) => [unitCount, occupiedUnits, occupancyRate]),
+      [[8, 4, 50], [0, 0, 0]]
+    );
+  } finally {
+    User.findById = originals.userFindById;
+    Property.find = originals.propertyFind;
+    Property.countDocuments = originals.propertyCountDocuments;
+    Unit.aggregate = originals.unitAggregate;
+  }
+});
+
 test('lease payment route records a payment at the documented endpoint', async () => {
   const originals = {
     userFindById: User.findById,
@@ -473,6 +517,11 @@ test('manager tenant search executes a portfolio-scoped Mongo user filter', asyn
   const manager = { _id: managerId, role: 'landlord', isActive: true };
   let observedFilter;
   const tenantRows = [{ _id: portfolioTenantId, name: 'Alex Tenant', email: 'alex@example.com', role: 'tenant' }];
+  const activeLeaseRows = [{
+    tenantId: portfolioTenantId,
+    propertyId: { name: 'Palm Court Apartments' }
+  }];
+  let observedLeaseFilter;
   const fakeQuery = {
     select() { return this; },
     sort() { return this; },
@@ -484,21 +533,34 @@ test('manager tenant search executes a portfolio-scoped Mongo user filter', asyn
     [User, 'findById', User.findById],
     [User, 'find', User.find],
     [User, 'countDocuments', User.countDocuments],
-    [Lease, 'distinct', Lease.distinct]
+    [Lease, 'distinct', Lease.distinct],
+    [Lease, 'find', Lease.find]
   ];
   User.findById = () => ({ select: async () => manager });
   User.find = (filter) => { observedFilter = filter; return fakeQuery; };
   User.countDocuments = async () => 1;
   Lease.distinct = async () => [portfolioTenantId];
+  Lease.find = (filter) => {
+    observedLeaseFilter = filter;
+    return {
+      populate() { return this; },
+      select: async () => activeLeaseRows
+    };
+  };
   try {
     const token = jwt.sign({ sub: String(managerId) }, process.env.JWT_SECRET);
     const response = await request(app).get('/api/v1/tenants?search=alex')
       .set('Authorization', `Bearer ${token}`);
     assert.equal(response.status, 200);
     assert.equal(response.body.data[0].email, 'alex@example.com');
+    assert.equal(response.body.data[0].propertyName, 'Palm Court Apartments');
     assert.deepEqual(observedFilter._id.$in, [portfolioTenantId]);
     assert.equal(observedFilter.$or[0].name.test('Alex Tenant'), true);
     assert.equal(observedFilter.$or[1].email.test('alex@example.com'), true);
+    assert.deepEqual(observedLeaseFilter.tenantId.$in, [portfolioTenantId]);
+    assert.equal(observedLeaseFilter.status, 'active');
+    assert.ok(observedLeaseFilter.startDate.$lte instanceof Date);
+    assert.ok(observedLeaseFilter.endDate.$gt instanceof Date);
   } finally {
     for (const [model, key, original] of originals) model[key] = original;
   }

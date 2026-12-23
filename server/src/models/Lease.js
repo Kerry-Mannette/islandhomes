@@ -14,7 +14,8 @@ const leaseSchema = new mongoose.Schema({
   currency: { type: String, enum: ['TTD'], default: 'TTD', required: true },
   deposit: { type: Number, min: 0 },
   status: { type: String, enum: ['draft', 'active', 'terminated'], default: 'draft', index: true },
-  terms: { type: String, trim: true, maxlength: 5000 }
+  terms: { type: String, trim: true, maxlength: 5000 },
+  rentOverdueNotifiedPeriods: { type: [String], default: [] }
 }, { timestamps: true });
 
 leaseSchema.index({ unitId: 1, status: 1 });

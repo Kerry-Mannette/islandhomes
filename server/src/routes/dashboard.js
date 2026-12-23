@@ -8,6 +8,7 @@ import { Unit } from '../models/Unit.js';
 import { authenticate } from '../middleware/auth.js';
 import { asyncHandler } from '../utils/apiError.js';
 import { managerPropertyFilter } from '../utils/access.js';
+import { buildRentSchedule } from '../utils/rent.js';
 
 const router = Router();
 router.use(authenticate);
@@ -60,8 +61,8 @@ router.get('/', asyncHandler(async (req, res) => {
         .populate('unitId', 'unitNumber bedrooms bathrooms');
     const [paymentTotals, paymentHistory, maintenanceHistory, pendingApplications, openMaintenanceRequests] = await Promise.all([
       Payment.aggregate([
-        { $match: { tenantId: req.user._id, leaseId: currentLease?._id, period, status: 'recorded' } },
-        { $group: { _id: null, paid: { $sum: '$amount' } } }
+        { $match: { tenantId: req.user._id, leaseId: currentLease?._id, status: 'recorded' } },
+        { $group: { _id: '$period', paid: { $sum: '$amount' } } }
       ]),
       Payment.find({ tenantId: req.user._id })
         .sort({ createdAt: -1 })
@@ -79,16 +80,14 @@ router.get('/', asyncHandler(async (req, res) => {
       MaintenanceRequest.countDocuments({ tenantId: req.user._id, status: { $in: ['open', 'assigned', 'in_progress'] } })
     ]);
 
-    const outstandingBalance = currentLease
-      ? Math.max(0, (currentLease.monthlyRent ?? currentLease.rent) - (paymentTotals[0]?.paid ?? 0))
-      : 0;
-    const nextRentDue = outstandingBalance > 0
-      ? { period, amount: outstandingBalance, dueDate: monthStart }
-      : null;
+    const paidByPeriod = new Map(paymentTotals.map(({ _id, paid }) => [_id, paid]));
+    const rentSchedule = currentLease
+      ? buildRentSchedule(currentLease, paidByPeriod, now)
+      : { outstandingBalance: 0, nextRentDue: null };
     return res.json(buildTenantDashboard({
       currentLease,
-      outstandingBalance,
-      nextRentDue,
+      outstandingBalance: rentSchedule.outstandingBalance,
+      nextRentDue: rentSchedule.nextRentDue,
       pendingApplications,
       openMaintenanceRequests,
       paymentHistory,
@@ -118,6 +117,8 @@ router.get('/', asyncHandler(async (req, res) => {
     openMaintenanceRequests,
     paymentMetrics,
     rentDueMetrics,
+    activeRentLeases,
+    overduePaymentTotals,
     endingLeases
   ] = await Promise.all([
     Property.countDocuments(propertyFilter),
@@ -167,11 +168,34 @@ router.get('/', asyncHandler(async (req, res) => {
         outstandingPayments: { $sum: { $cond: [{ $gt: ['$monthlyRent', '$paid'] }, 1, 0] } }
       } }
     ]),
+    Lease.find({
+      ...leaseFilter,
+      status: 'active',
+      startDate: { $lte: now },
+      endDate: { $gt: now }
+    }).select('_id startDate endDate monthlyRent'),
+    Payment.aggregate([
+      { $match: { leaseId: { $in: leaseIds }, status: 'recorded' } },
+      { $group: {
+        _id: { leaseId: '$leaseId', period: '$period' },
+        paid: { $sum: '$amount' }
+      } }
+    ]),
     Lease.countDocuments({ ...leaseFilter, status: 'active', endDate: { $gte: now, $lte: endingSoon } })
   ]);
   const units = unitMetrics[0]?.units ?? 0;
   const financials = paymentMetrics[0] ?? {};
   const dueMetrics = rentDueMetrics[0] ?? {};
+  const paidByLease = new Map();
+  for (const total of overduePaymentTotals) {
+    const leaseKey = String(total._id.leaseId);
+    const paidByPeriod = paidByLease.get(leaseKey) ?? new Map();
+    paidByPeriod.set(total._id.period, total.paid ?? 0);
+    paidByLease.set(leaseKey, paidByPeriod);
+  }
+  const overdueCount = activeRentLeases.reduce((count, lease) => (
+    count + buildRentSchedule(lease, paidByLease.get(String(lease._id)) ?? new Map(), now).overdueCount
+  ), 0);
 
   res.json(buildPortfolioDashboard({
     role: req.user.role,
@@ -185,7 +209,7 @@ router.get('/', asyncHandler(async (req, res) => {
     outstandingPayments: dueMetrics.outstandingPayments ?? 0,
     rentCollected: financials.rentCollected ?? 0,
     rentDue: dueMetrics.rentDue ?? 0,
-    overdueCount: now >= monthStart ? dueMetrics.outstandingPayments ?? 0 : 0,
+    overdueCount,
     endingLeases
   }));
 }));

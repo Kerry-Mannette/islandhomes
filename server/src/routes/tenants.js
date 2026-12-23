@@ -2,10 +2,12 @@ import { Router } from 'express';
 import { z } from 'zod';
 import { User } from '../models/User.js';
 import { Lease } from '../models/Lease.js';
+import { Payment } from '../models/Payment.js';
 import { authenticate, authorize } from '../middleware/auth.js';
 import { validate } from '../middleware/validate.js';
 import { asyncHandler } from '../utils/apiError.js';
 import { getPagination, pageInfo } from '../utils/pagination.js';
+import { buildRentSchedule } from '../utils/rent.js';
 
 const router = Router();
 router.use(authenticate, authorize('landlord', 'admin'));
@@ -40,16 +42,21 @@ router.get('/', validate(z.object({
     User.find(filter).select('name email phone role createdAt').sort({ name: 1 }).skip(skip).limit(limit),
     User.countDocuments(filter)
   ]);
+  const now = new Date();
   const activeLeases = tenants.length
     ? await Lease.find({
       tenantId: { $in: tenants.map(({ _id }) => _id) },
       status: 'active',
-      startDate: { $lte: new Date() },
-      endDate: { $gt: new Date() }
-    }).populate('propertyId', 'name').select('tenantId propertyId')
+      endDate: { $gt: now }
+    }).populate('propertyId', 'name').select('tenantId propertyId monthlyRent startDate endDate')
     : [];
   const propertyNamesByTenant = new Map();
-  const activeTenantIds = new Set(activeLeases.map(({ tenantId }) => String(tenantId)));
+  const activeTenantIds = new Set(activeLeases
+    .filter(({ startDate }) => startDate <= now)
+    .map(({ tenantId }) => String(tenantId)));
+  const upcomingTenantIds = new Set(activeLeases
+    .filter(({ startDate }) => startDate > now)
+    .map(({ tenantId }) => String(tenantId)));
   for (const lease of activeLeases) {
     const propertyName = lease.propertyId?.name;
     if (!propertyName) continue;
@@ -58,11 +65,45 @@ router.get('/', validate(z.object({
     if (!propertyNames.includes(propertyName)) propertyNames.push(propertyName);
     propertyNamesByTenant.set(tenantKey, propertyNames);
   }
+  const paymentTotals = activeLeases.length
+    ? await Payment.aggregate([
+      { $match: {
+        leaseId: { $in: activeLeases.map((lease) => lease._id) },
+        status: 'recorded'
+      } },
+      { $group: { _id: { leaseId: '$leaseId', period: '$period' }, paid: { $sum: '$amount' } } }
+    ])
+    : [];
+  const paidByLease = new Map();
+  for (const total of paymentTotals) {
+    const leaseKey = String(total._id.leaseId);
+    const paidByPeriod = paidByLease.get(leaseKey) ?? new Map();
+    paidByPeriod.set(total._id.period, total.paid ?? 0);
+    paidByLease.set(leaseKey, paidByPeriod);
+  }
+  const overdueBalanceByTenant = new Map();
+  for (const lease of activeLeases) {
+    const tenantKey = String(lease.tenantId);
+    const schedule = buildRentSchedule(lease, paidByLease.get(String(lease._id)) ?? new Map(), now);
+    overdueBalanceByTenant.set(tenantKey, (overdueBalanceByTenant.get(tenantKey) ?? 0) + schedule.overdueBalance);
+  }
   const data = tenants.map((tenant) => {
     const tenantData = typeof tenant.toObject === 'function' ? tenant.toObject() : tenant;
     const tenantId = String(tenant._id);
     const propertyName = propertyNamesByTenant.get(tenantId)?.join(', ') || null;
-    return { ...tenantData, propertyName, status: activeTenantIds.has(tenantId) ? 'active' : 'inactive' };
+    const overdueBalance = overdueBalanceByTenant.get(tenantId) ?? 0;
+    return {
+      ...tenantData,
+      propertyName,
+      overdueBalance,
+      status: overdueBalance > 0
+        ? 'overdue'
+        : activeTenantIds.has(tenantId)
+          ? 'active'
+          : upcomingTenantIds.has(tenantId)
+            ? 'upcoming'
+            : 'inactive'
+    };
   });
   res.json({ data, pagination: pageInfo(page, limit, total) });
 }));

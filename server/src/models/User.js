@@ -3,13 +3,14 @@ import mongoose from 'mongoose';
 const notificationSchema = new mongoose.Schema({
   type: {
     type: String,
-    enum: ['application_submitted', 'application_approved', 'lease_activated', 'payment_recorded', 'maintenance_status'],
+    enum: ['application_submitted', 'application_approved', 'lease_activated', 'payment_recorded', 'maintenance_status', 'rent_overdue'],
     required: true
   },
   title: { type: String, required: true, trim: true, maxlength: 120 },
   message: { type: String, required: true, trim: true, maxlength: 300 },
   destination: { type: String, enum: ['applications', 'leases', 'payments', 'maintenance'], required: true },
   resourceId: { type: mongoose.Schema.Types.ObjectId, required: true },
+  deduplicationKey: { type: String, trim: true, maxlength: 200 },
   readAt: { type: Date, default: null },
   createdAt: { type: Date, default: Date.now }
 }, { versionKey: false });

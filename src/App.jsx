@@ -417,7 +417,7 @@ function FavoritesPage({ user, onToast }) {
   return (
     <div className="content-wrap resource-wrap favorites-wrap">
       <div className="welcome-row resource-header">
-        <div><div className="eyebrow"><span className="live-dot" /> YOUR COLLECTION</div><h1>Saved homes</h1><p className="welcome-subtitle">The rental homes you’ve saved for later.</p></div>
+        <div><div className="eyebrow">YOUR COLLECTION</div><h1>Saved homes</h1><p className="welcome-subtitle">The rental homes you’ve saved for later.</p></div>
       </div>
       {error && <div className="request-state" role="alert"><span>{error}</span><button className="text-link" onClick={() => { setError(''); setLoading(true); api.get('/favorites').then(({ data }) => setHomes(data.data ?? [])).catch((cause) => setError(getErrorMessage(cause))).finally(() => setLoading(false)) }}>Try again</button></div>}
       {loading ? <div className="listing-loading"><span className="spinner" /> Loading saved homes…</div>
@@ -507,7 +507,7 @@ function Dashboard({ user, onNavigate }) {
     <div className="content-wrap">
       <div className="welcome-row">
         <div>
-          <div className="eyebrow"><span className="live-dot" /> YOUR PORTFOLIO AT A GLANCE</div>
+          <div className="eyebrow">YOUR PORTFOLIO AT A GLANCE</div>
           <h1>{greeting(isTenant)} {greetingName}</h1>
           <p className="welcome-subtitle">{isTenant ? 'Here’s what’s happening with your home today.' : 'Here’s what’s happening across your properties today.'}</p>
         </div>
@@ -607,7 +607,7 @@ function TenantDashboard({ data, loading, onNavigate }) {
   return (
     <>
       <section className="stats-grid tenant-stats">
-        <StatCard title="Next rent due" value={nextRentDue?.amount == null ? money(lease.monthlyRent) : money(nextRentDue.amount)} icon={Home} change={nextRentDue?.dueDate ? `Due ${formatDate(nextRentDue.dueDate)}` : 'See your lease for payment terms'} tone="violet" loading={loading} />
+        <StatCard title="Next rent payment" value={nextRentDue ? money(nextRentDue.amount) : '—'} icon={Home} change={nextRentDue?.dueDate ? `${nextRentDue.status === 'overdue' ? 'Overdue' : nextRentDue.status === 'due' ? 'Due today' : 'Due'} ${formatDate(nextRentDue.dueDate)}` : lease._id ? 'No upcoming payments' : 'No active lease'} tone="violet" loading={loading} />
         <StatCard title="Outstanding balance" value={money(data?.outstandingBalance)} icon={CreditCard} change={Number(data?.outstandingBalance) > 0 ? 'Payment needed' : 'Your account is up to date'} tone="green" loading={loading} />
         <StatCard title="Lease ends" value={lease.endDate ? new Date(lease.endDate).toLocaleDateString('en-TT', { month: 'short', day: 'numeric', year: 'numeric' }) : '—'} icon={CalendarDays} change={lease.status || 'Current lease'} tone="blue" loading={loading} />
         <StatCard title="Maintenance requests" value={openMaintenanceCount} icon={Wrench} change="Track your requests" tone="orange" loading={loading} />
@@ -679,7 +679,7 @@ function ProfilePage({ user, onToast }) {
   }
 
   return <div className="content-wrap resource-wrap">
-    <div className="welcome-row resource-header"><div><div className="eyebrow"><span className="live-dot" /> ACCOUNT SETTINGS</div><h1>Your profile</h1><p className="welcome-subtitle">Keep your contact details and account security up to date.</p></div></div>
+    <div className="welcome-row resource-header"><div><div className="eyebrow">ACCOUNT SETTINGS</div><h1>Your profile</h1><p className="welcome-subtitle">Keep your contact details and account security up to date.</p></div></div>
     <div className="profile-settings-grid">
       <section className="panel profile-form-panel"><div className="panel-heading"><div><h2>Personal information</h2><p>Update how your property team reaches you.</p></div></div>
         {profileError && <div className="form-error" role="alert">{profileError}</div>}
@@ -888,7 +888,7 @@ function ResourcePage({ page, user, onToast }) {
   return (
     <div className="content-wrap resource-wrap">
       <div className="welcome-row resource-header">
-        <div><div className="eyebrow"><span className="live-dot" /> PROPERTY OPERATIONS</div><h1>{heading}</h1><p className="welcome-subtitle">Stay on top of {page === 'maintenance' ? 'requests and repairs' : `your ${page.toLowerCase()}`}.</p></div>
+        <div><div className="eyebrow">PROPERTY OPERATIONS</div><h1>{heading}</h1><p className="welcome-subtitle">Stay on top of {page === 'maintenance' ? 'requests and repairs' : `your ${page.toLowerCase()}`}.</p></div>
         {canCreate && <button className="button button-primary" onClick={() => { setCreateError(''); setEditingProperty(null); setCreateOpen(true) }}><Plus size={17} /> {actionLabel}</button>}
       </div>
       <section className="panel resource-panel">
@@ -958,7 +958,7 @@ function ResourceCells({ page, item }) {
   const name = item.name || item.title || tenant?.name || item.applicant?.name || item._id || 'Record'
   const propertyImage = item.image || item.images?.[0]
   const status = item.status || (page === 'payments' ? (item.voidedAt ? 'Voided' : 'Recorded') : page === 'properties' ? (item.isActive === false ? 'Inactive' : 'Managed') : page === 'users' ? (item.isActive === false ? 'Inactive' : 'Active') : 'Unknown')
-  const positiveStatus = ['active', 'vacant', 'resolved', 'recorded', 'paid', 'managed'].includes(status.toLowerCase())
+  const positiveStatus = ['active', 'upcoming', 'vacant', 'resolved', 'recorded', 'paid', 'managed'].includes(status.toLowerCase())
   const badge = <span className={`status-pill ${positiveStatus ? 'status-healthy' : 'status-attention'}`}><span />{titleCase(status)}</span>
   if (page === 'properties') return <><td><div className="property-cell"><div className="property-thumb palm" style={propertyImage ? { backgroundImage: `url("${propertyImage}")` } : undefined} /><strong>{name}</strong></div></td><td>{formatAddress(item.address) || item.region || '—'}</td><td>{item.unitCount ?? item.units?.length ?? '—'}</td><td>{badge}</td></>
   if (page === 'payments') return <><td>{tenant?.name || 'Tenant'}</td><td>{item.referenceId || (item._id ? `IH-PAY-${String(item._id).toUpperCase()}` : '—')}</td><td>{item.period || formatDate(item.dueDate)}</td><td>{formatDate(item.paymentDate || item.paidAt)}</td><td>{money(item.amount)}</td><td>{badge}</td></>

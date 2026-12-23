@@ -28,7 +28,8 @@ const [
   { maintenanceQuerySchema, buildMaintenanceFilter, canTransitionMaintenance },
   { tenantQuerySchema, buildTenantFilter },
   { propertyBodySchema },
-  { createNotification }
+  { createNotification, checkOverdueRentNotifications },
+  { buildRentSchedule, rentDeadlinePassed },
 ] = await Promise.all([
   import('../src/app.js'),
   import('../src/models/User.js'),
@@ -48,7 +49,8 @@ const [
   import('../src/routes/maintenance.js'),
   import('../src/routes/tenants.js'),
   import('../src/routes/properties.js'),
-  import('../src/utils/notifications.js')
+  import('../src/utils/notifications.js'),
+  import('../src/utils/rent.js')
 ]);
 
 test('property photos accept only bounded JPEG data URLs', () => {
@@ -1277,11 +1279,23 @@ test('manager tenant search executes a portfolio-scoped Mongo user filter', asyn
   let observedFilter;
   const tenantRows = [
     { _id: portfolioTenantId, name: 'Alex Tenant', email: 'alex@example.com', role: 'tenant' },
-    { _id: inactiveTenantId, name: 'Alex Former Tenant', email: 'former@example.com', role: 'tenant' }
+    { _id: inactiveTenantId, name: 'Alex Upcoming Tenant', email: 'upcoming@example.com', role: 'tenant' }
   ];
+  const now = new Date();
   const activeLeaseRows = [{
+    _id: new mongoose.Types.ObjectId(),
     tenantId: portfolioTenantId,
-    propertyId: { name: 'Palm Court Apartments' }
+    propertyId: { name: 'Palm Court Apartments' },
+    monthlyRent: 2500,
+    startDate: new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() - 1, 1)),
+    endDate: new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() + 1, 1))
+  }, {
+    _id: new mongoose.Types.ObjectId(),
+    tenantId: inactiveTenantId,
+    propertyId: { name: 'Palm Court Annex' },
+    monthlyRent: 2500,
+    startDate: new Date(now.getTime() + 7 * 24 * 60 * 60 * 1000),
+    endDate: new Date(now.getTime() + 365 * 24 * 60 * 60 * 1000)
   }];
   let observedLeaseFilter;
   const fakeQuery = {
@@ -1296,7 +1310,8 @@ test('manager tenant search executes a portfolio-scoped Mongo user filter', asyn
     [User, 'find', User.find],
     [User, 'countDocuments', User.countDocuments],
     [Lease, 'distinct', Lease.distinct],
-    [Lease, 'find', Lease.find]
+    [Lease, 'find', Lease.find],
+    [Payment, 'aggregate', Payment.aggregate]
   ];
   User.findById = () => ({ select: async () => manager });
   User.find = (filter) => { observedFilter = filter; return fakeQuery; };
@@ -1309,6 +1324,7 @@ test('manager tenant search executes a portfolio-scoped Mongo user filter', asyn
       select: async () => activeLeaseRows
     };
   };
+  Payment.aggregate = async () => [];
   try {
     const token = jwt.sign({ sub: String(managerId) }, process.env.JWT_SECRET);
     const response = await request(app).get('/api/v1/tenants?search=alex')
@@ -1316,15 +1332,15 @@ test('manager tenant search executes a portfolio-scoped Mongo user filter', asyn
     assert.equal(response.status, 200);
     assert.equal(response.body.data[0].email, 'alex@example.com');
     assert.equal(response.body.data[0].propertyName, 'Palm Court Apartments');
-    assert.equal(response.body.data[0].status, 'active');
-    assert.equal(response.body.data[1].propertyName, null);
-    assert.equal(response.body.data[1].status, 'inactive');
+    assert.equal(response.body.data[0].status, 'overdue');
+    assert.ok(response.body.data[0].overdueBalance >= 2500);
+    assert.equal(response.body.data[1].propertyName, 'Palm Court Annex');
+    assert.equal(response.body.data[1].status, 'upcoming');
     assert.deepEqual(observedFilter._id.$in, [portfolioTenantId, inactiveTenantId]);
     assert.equal(observedFilter.$or[0].name.test('Alex Tenant'), true);
     assert.equal(observedFilter.$or[1].email.test('alex@example.com'), true);
     assert.deepEqual(observedLeaseFilter.tenantId.$in, [portfolioTenantId, inactiveTenantId]);
     assert.equal(observedLeaseFilter.status, 'active');
-    assert.ok(observedLeaseFilter.startDate.$lte instanceof Date);
     assert.ok(observedLeaseFilter.endDate.$gt instanceof Date);
   } finally {
     for (const [model, key, original] of originals) model[key] = original;
@@ -1419,6 +1435,15 @@ test('dashboard response builders expose required manager and tenant fields', ()
 });
 
 test('manager dashboard derives occupancy and rent totals through Mongo aggregations', async () => {
+  const now = new Date();
+  const currentPeriod = now.toISOString().slice(0, 7);
+  const previousPeriodStart = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() - 1, 1));
+  const overdueLease = {
+    _id: 'lease-id',
+    startDate: previousPeriodStart,
+    endDate: new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() + 1, 1)),
+    monthlyRent: 1200
+  };
   const stubs = [
     [User, 'findById', () => ({ select: async () => ({ _id: 'admin-id', role: 'admin', isActive: true }) })],
     [Property, 'countDocuments', async () => 3],
@@ -1429,6 +1454,15 @@ test('manager dashboard derives occupancy and rent totals through Mongo aggregat
       return [{ units: 10, availableUnits: 7, occupiedUnits: 2 }];
     }],
     [Lease, 'distinct', async () => ['lease-id']],
+    [Lease, 'find', (filter) => {
+      assert.equal(filter.status, 'active');
+      assert.ok(filter.startDate.$lte instanceof Date);
+      assert.ok(filter.endDate.$gt instanceof Date);
+      return {
+        select() { return this; },
+        then(resolve, reject) { return Promise.resolve([overdueLease]).then(resolve, reject); }
+      };
+    }],
     [Lease, 'countDocuments', async (filter) => filter.endDate ? 1 : 2],
     [Lease, 'aggregate', async (pipeline) => {
       assert.ok(pipeline.some((stage) => stage.$lookup));
@@ -1438,7 +1472,10 @@ test('manager dashboard derives occupancy and rent totals through Mongo aggregat
     [MaintenanceRequest, 'countDocuments', async () => 4],
     [Payment, 'aggregate', async (pipeline) => {
       assert.ok(pipeline.some((stage) => stage.$group));
-      return [{ rentCollected: 2400, rentDue: 900, outstandingPayments: 2, overdueCount: 1 }];
+      if (pipeline[0].$match.period) {
+        return [{ rentCollected: 2400, rentDue: 900, outstandingPayments: 2, overdueCount: 1 }];
+      }
+      return [{ _id: { leaseId: 'lease-id', period: currentPeriod }, paid: 1200 }];
     }]
   ];
   const originals = stubs.map(([model, key]) => [model, key, model[key]]);
@@ -1450,7 +1487,7 @@ test('manager dashboard derives occupancy and rent totals through Mongo aggregat
     assert.deepEqual(response.body, {
       role: 'admin', properties: 3, units: 10, availableUnits: 7, occupiedUnits: 2,
       occupancyRate: 20, activeLeases: 2, pendingApplications: 1, openMaintenanceRequests: 4,
-      outstandingPayments: 2, rentCollected: 2400, rentDue: 900, overdueCount: 2, endingLeases: 1
+      outstandingPayments: 2, rentCollected: 2400, rentDue: 900, overdueCount: 1, endingLeases: 1
     });
   } finally {
     for (const [model, key, original] of originals) model[key] = original;
@@ -1465,15 +1502,19 @@ test('tenant dashboard returns lease, balance, next due date, and recent histori
     populate() { return this; },
     then(resolve, reject) { return Promise.resolve(value).then(resolve, reject); }
   });
-  const currentLease = { _id: 'lease-1', monthlyRent: 1200 };
-  const nextRentDue = { amount: 1200, dueDate: '2027-01-01T00:00:00.000Z', status: 'pending' };
+  const now = new Date();
+  const currentLease = {
+    _id: 'lease-1',
+    monthlyRent: 1200,
+    startDate: new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1)),
+    endDate: new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() + 2, 1))
+  };
   const paymentHistory = [{ _id: 'payment-1', amount: 1200, status: 'pending' }];
   const maintenanceHistory = [{ _id: 'maintenance-1', title: 'Leaking tap', status: 'open' }];
   const stubs = [
     [User, 'findById', () => ({ select: async () => ({ _id: 'tenant-id', role: 'tenant', isActive: true }) })],
     [Lease, 'findOne', () => fakeQuery(currentLease)],
-    [Payment, 'aggregate', async () => [{ balance: 1200 }]],
-    [Payment, 'findOne', () => fakeQuery(nextRentDue)],
+    [Payment, 'aggregate', async () => []],
     [Payment, 'find', () => fakeQuery(paymentHistory)],
     [MaintenanceRequest, 'find', () => fakeQuery(maintenanceHistory)],
     [Application, 'countDocuments', async () => 1],
@@ -1488,8 +1529,89 @@ test('tenant dashboard returns lease, balance, next due date, and recent histori
     assert.equal(response.body.currentLease._id, currentLease._id);
     assert.equal(response.body.outstandingBalance, 1200);
     assert.equal(response.body.nextRentDue.amount, 1200);
+    assert.equal(response.body.nextRentDue.period, now.toISOString().slice(0, 7));
     assert.deepEqual(response.body.paymentHistory.map(({ _id }) => _id), ['payment-1']);
     assert.deepEqual(response.body.maintenanceHistory.map(({ _id }) => _id), ['maintenance-1']);
+  } finally {
+    for (const [model, key, original] of originals) model[key] = original;
+  }
+});
+
+test('rent schedules show the earliest unpaid month and respect the first-of-month deadline', () => {
+  const lease = {
+    startDate: new Date('2026-01-01T00:00:00.000Z'),
+    endDate: new Date('2026-05-01T00:00:00.000Z'),
+    monthlyRent: 1200
+  };
+  const schedule = buildRentSchedule(
+    lease,
+    new Map([['2026-01', 1200]]),
+    new Date('2026-03-02T00:00:00.000Z')
+  );
+
+  assert.equal(schedule.nextRentDue.period, '2026-02');
+  assert.equal(schedule.nextRentDue.amount, 1200);
+  assert.equal(schedule.nextRentDue.status, 'overdue');
+  assert.equal(schedule.outstandingBalance, 2400);
+  assert.equal(schedule.overdueBalance, 2400);
+  assert.equal(rentDeadlinePassed(new Date('2026-04-01T00:00:00.000Z'), new Date('2026-04-01T23:59:59.999Z')), false);
+  assert.equal(rentDeadlinePassed(new Date('2026-04-01T00:00:00.000Z'), new Date('2026-04-02T00:00:00.000Z')), true);
+});
+
+test('overdue rent notifications go to the manager once for each unpaid month', async () => {
+  const leaseId = new mongoose.Types.ObjectId();
+  const landlordId = new mongoose.Types.ObjectId();
+  const lease = {
+    _id: leaseId,
+    landlordId,
+    tenantId: { name: 'Taylor Tenant' },
+    propertyId: { name: 'Palm Court Apartments' },
+    unitId: { unitNumber: 'A1' },
+    startDate: new Date('2026-01-01T00:00:00.000Z'),
+    endDate: new Date('2026-04-01T00:00:00.000Z'),
+    monthlyRent: 1200,
+    rentOverdueNotifiedPeriods: []
+  };
+  const notifications = [];
+  const recipients = [];
+  const originals = [
+    [Lease, 'find', Lease.find],
+    [Lease, 'updateOne', Lease.updateOne],
+    [Payment, 'aggregate', Payment.aggregate],
+    [User, 'updateOne', User.updateOne]
+  ];
+  Lease.find = () => ({
+    populate() { return this; },
+    select() { return this; },
+    then(resolve, reject) { return Promise.resolve([lease]).then(resolve, reject); }
+  });
+  Lease.updateOne = async (_filter, update) => {
+    lease.rentOverdueNotifiedPeriods.push(...update.$addToSet.rentOverdueNotifiedPeriods.$each);
+    return { matchedCount: 1 };
+  };
+  Payment.aggregate = async () => [{
+    _id: { leaseId, period: '2026-01' },
+    paid: 1200
+  }];
+  User.updateOne = async (filter, update) => {
+    recipients.push(filter._id);
+    notifications.push(...update.$push.notifications.$each);
+    return { matchedCount: 1 };
+  };
+
+  try {
+    const now = new Date('2026-03-02T00:00:00.000Z');
+    assert.equal(await checkOverdueRentNotifications(now), 2);
+    assert.equal(notifications.length, 2);
+    assert.equal(String(notifications[0].resourceId), String(leaseId));
+    assert.equal(notifications[0].type, 'rent_overdue');
+    assert.equal(notifications[0].destination, 'payments');
+    assert.equal(notifications[0].deduplicationKey, `rent-overdue:${leaseId}:2026-02`);
+    assert.match(notifications[0].message, /Taylor Tenant.*2026-02 rent.*TT\$1200.00/);
+    assert.deepEqual(recipients, [landlordId, landlordId]);
+
+    assert.equal(await checkOverdueRentNotifications(now), 0);
+    assert.equal(notifications.length, 2);
   } finally {
     for (const [model, key, original] of originals) model[key] = original;
   }

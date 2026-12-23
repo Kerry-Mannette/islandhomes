@@ -470,7 +470,7 @@ kbd {
   letter-spacing: 0.06563rem;
 }
 
-.live-dot,.listing-count>span {
+.listing-count>span {
   width: 0.375rem;
   height: 0.375rem;
   border-radius: 50%;

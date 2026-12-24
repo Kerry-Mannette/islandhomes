@@ -15,6 +15,8 @@ const leaseSchema = new mongoose.Schema({
   deposit: { type: Number, min: 0 },
   status: { type: String, enum: ['draft', 'active', 'terminated'], default: 'draft', index: true },
   terms: { type: String, trim: true, maxlength: 5000 },
+  securityDepositPaidAt: Date,
+  securityDepositRecordedBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User' },
   rentOverdueNotifiedPeriods: { type: [String], default: [] }
 }, { timestamps: true });
 

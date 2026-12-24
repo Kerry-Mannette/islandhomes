@@ -5,7 +5,7 @@ import { Lease } from '../models/Lease.js';
 import { authenticate, authorize } from '../middleware/auth.js';
 import { validate } from '../middleware/validate.js';
 import { ApiError, asyncHandler } from '../utils/apiError.js';
-import { getOwnedProperty } from '../utils/access.js';
+import { getOwnedProperty, depositReservedLeaseFilter } from '../utils/access.js';
 import { positiveTtdAmount } from '../utils/money.js';
 
 const router = Router();
@@ -25,8 +25,15 @@ router.get('/properties/:propertyId/units', authenticate, authorize('landlord', 
   body: z.object({}), params: paramsSchema, query: z.object({})
 })), asyncHandler(async (req, res) => {
   const property = await getOwnedProperty(req.params.propertyId, req.user);
-  const units = await Unit.find({ propertyId: property._id }).sort({ unitNumber: 1 });
-  res.json({ data: units });
+  const [units, reservedUnitIds] = await Promise.all([
+    Unit.find({ propertyId: property._id }).sort({ unitNumber: 1 }),
+    Lease.distinct('unitId', { propertyId: property._id, ...depositReservedLeaseFilter() })
+  ]);
+  const reservedIds = new Set(reservedUnitIds.map(String));
+  res.json({ data: units.map((unit) => ({
+    ...unit.toObject(),
+    depositReserved: reservedIds.has(String(unit._id))
+  })) });
 }));
 
 router.post('/properties/:propertyId/units', authenticate, authorize('landlord', 'admin'), validate(z.object({

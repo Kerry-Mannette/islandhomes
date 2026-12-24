@@ -7,7 +7,7 @@ import { User } from '../models/User.js';
 import { authenticate, authorize } from '../middleware/auth.js';
 import { validate } from '../middleware/validate.js';
 import { ApiError, asyncHandler } from '../utils/apiError.js';
-import { getUnitWithProperty, canManageProperty, managerPropertyFilter } from '../utils/access.js';
+import { getUnitWithProperty, canManageProperty, managerPropertyFilter, hasPaidSecurityDepositReservation } from '../utils/access.js';
 import { getPagination, pageInfo } from '../utils/pagination.js';
 import { createNotification } from '../utils/notifications.js';
 
@@ -89,6 +89,7 @@ router.post('/', authorize('tenant'), validate(z.object({
 })), asyncHandler(async (req, res) => {
   const { unit, property } = await getUnitWithProperty(req.body.unitId);
   if (!property.isActive || !['vacant', 'available'].includes(unit.status)) throw new ApiError(409, 'This unit is not vacant');
+  if (await hasPaidSecurityDepositReservation(unit._id)) throw new ApiError(409, 'This unit has been reserved by a paid security deposit');
   const duplicate = await Application.exists({ tenantId: req.user._id, unitId: unit._id, status: { $in: ['submitted', 'under_review'] } });
   if (duplicate) throw new ApiError(409, 'You already have a pending application for this unit');
   const application = await Application.create({ ...req.body, tenantId: req.user._id, unitId: unit._id });
@@ -135,6 +136,7 @@ router.patch('/:id/status', authorize('landlord', 'admin'), validate(z.object({
   }
   if (req.body.status === 'approved') {
     if (!['vacant', 'available'].includes(unit.status)) throw new ApiError(409, 'Unit is no longer vacant');
+    if (await hasPaidSecurityDepositReservation(unit._id)) throw new ApiError(409, 'This unit has been reserved by a paid security deposit');
   }
   application.status = req.body.status;
   application.reviewedBy = req.user._id;

@@ -64,7 +64,47 @@ router.get('/', asyncHandler(async (req, res) => {
     Lease.find(filter).populate('tenantId', 'name email').populate('landlordId', 'name email').populate('propertyId', 'name address').populate('unitId', 'unitNumber').sort({ createdAt: -1 }).skip(skip).limit(limit),
     Lease.countDocuments(filter)
   ]);
+  const leasesNeedingDepositSync = leases.filter((lease) => (
+    ['draft', 'active'].includes(lease.status) && !lease.securityDepositPaidAt
+  ));
+  if (leasesNeedingDepositSync.length) {
+    const payments = await Payment.find({
+      leaseId: { $in: leasesNeedingDepositSync.map((lease) => lease._id) },
+      status: 'recorded'
+    }).select('leaseId paymentDate recordedBy createdAt').sort({ createdAt: 1, _id: 1 });
+    const paymentByLeaseId = new Map();
+    for (const payment of payments) {
+      const leaseId = String(payment.leaseId);
+      if (!paymentByLeaseId.has(leaseId)) paymentByLeaseId.set(leaseId, payment);
+    }
+    await Promise.all(leasesNeedingDepositSync.map(async (lease) => {
+      const payment = paymentByLeaseId.get(String(lease._id));
+      if (!payment) return;
+      lease.securityDepositPaidAt = payment.createdAt || payment.paymentDate;
+      lease.securityDepositRecordedBy = payment.recordedBy;
+      await lease.save();
+    }));
+  }
   res.json({ data: leases, pagination: pageInfo(page, limit, total) });
+}));
+
+router.patch('/:id/security-deposit', authorize('landlord', 'admin'), validate(z.object({
+  body: z.object({}),
+  params: idParams,
+  query: z.object({})
+})), asyncHandler(async (req, res) => {
+  const lease = await Lease.findById(req.params.id);
+  if (!lease) throw new ApiError(404, 'Lease not found');
+  if (!['draft', 'active'].includes(lease.status)) {
+    throw new ApiError(409, 'Security deposits can only be recorded for draft or active leases');
+  }
+  if (lease.securityDepositPaidAt) throw new ApiError(409, 'Security deposit is already recorded as paid');
+  const { property } = await getUnitWithProperty(lease.unitId);
+  if (!canManageProperty(property, req.user)) throw new ApiError(403, 'You do not manage this property');
+  lease.securityDepositPaidAt = new Date();
+  lease.securityDepositRecordedBy = req.user._id;
+  await lease.save();
+  res.json({ lease });
 }));
 
 router.post('/:leaseId/payments', authorize('landlord', 'admin'), validate(z.object({
@@ -86,6 +126,13 @@ router.post('/:leaseId/payments', authorize('landlord', 'admin'), validate(z.obj
     status: 'recorded',
     history: [{ action: 'recorded', by: req.user._id }]
   });
+  let securityDepositRecorded = false;
+  if (!lease.securityDepositPaidAt) {
+    lease.securityDepositPaidAt = new Date();
+    lease.securityDepositRecordedBy = req.user._id;
+    await lease.save();
+    securityDepositRecorded = true;
+  }
   await createNotification({
     recipientId: lease.tenantId,
     type: 'payment_recorded',
@@ -94,7 +141,7 @@ router.post('/:leaseId/payments', authorize('landlord', 'admin'), validate(z.obj
     destination: 'payments',
     resourceId: payment._id
   });
-  res.status(201).json({ payment });
+  res.status(201).json({ payment, securityDepositRecorded });
 }));
 
 router.post('/', authorize('landlord', 'admin'), validate(z.object({

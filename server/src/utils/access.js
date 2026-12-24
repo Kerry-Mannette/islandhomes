@@ -1,6 +1,18 @@
 import { Property } from '../models/Property.js';
 import { Unit } from '../models/Unit.js';
+import { Lease } from '../models/Lease.js';
 import { ApiError } from './apiError.js';
+
+export function depositReservedLeaseFilter() {
+  return {
+    status: { $in: ['draft', 'active'] },
+    securityDepositPaidAt: { $exists: true, $ne: null }
+  };
+}
+
+export async function hasPaidSecurityDepositReservation(unitId) {
+  return Lease.exists({ unitId, ...depositReservedLeaseFilter() });
+}
 
 export async function getOwnedProperty(propertyId, user) {
   const property = await Property.findById(propertyId);

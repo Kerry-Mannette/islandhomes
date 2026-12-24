@@ -723,6 +723,9 @@ function ResourcePage({ page, user, onToast }) {
   const [createError, setCreateError] = useState('')
   const [unitProperty, setUnitProperty] = useState(null)
   const [managerProperty, setManagerProperty] = useState(null)
+  const [managerToDelete, setManagerToDelete] = useState(null)
+  const [actionDialog, setActionDialog] = useState(null)
+  const actionDialogResolver = useRef(null)
   const [editingProperty, setEditingProperty] = useState(null)
   const endpoint = useMemo(() => ({ properties: '/properties', applications: '/applications', leases: '/leases', payments: '/payments', maintenance: '/maintenance', tenants: '/tenants', users: '/users' })[page], [page])
   const heading = titleCase(page)
@@ -777,24 +780,63 @@ function ResourcePage({ page, user, onToast }) {
     setError('')
   }
 
+  const requestActionDialog = (config) => new Promise((resolve) => {
+    actionDialogResolver.current = resolve
+    setActionDialog(config)
+  })
+  const resolveActionDialog = (value) => {
+    const resolve = actionDialogResolver.current
+    actionDialogResolver.current = null
+    setActionDialog(null)
+    resolve?.(value)
+  }
+
   const performAction = async (item, action) => {
     const id = item._id || item.id
     if (!id) return
-    if (action === 'delete' && !window.confirm('Permanently delete this property? This cannot be undone. Properties with units or related records cannot be deleted.')) return
+    if (action === 'delete' && !await requestActionDialog({
+      title: 'Delete property?',
+      message: 'This cannot be undone. Properties with units or related records cannot be deleted.',
+      confirmLabel: 'Delete property',
+      danger: true
+    })) return
+    if (action === 'delete-user' && !await requestActionDialog({
+      title: `Delete ${item.name}?`,
+      message: 'All of this tenant’s applications, leases, payments, maintenance requests, and related notifications will be permanently deleted. This cannot be undone.',
+      confirmLabel: 'Delete tenant',
+      danger: true
+    })) return
     let reason
     if (action === 'void') {
-      reason = window.prompt('Why is this payment being voided?')
+      reason = await requestActionDialog({
+        type: 'prompt',
+        title: 'Void payment',
+        message: 'Enter a reason. This will be saved with the payment record.',
+        inputLabel: 'Reason',
+        inputPlaceholder: 'Why is this payment being voided?',
+        confirmLabel: 'Void payment',
+        danger: true
+      })
       if (!reason?.trim()) {
         if (reason !== null) onToast('A reason is required to void a payment.')
         return
       }
     }
+    if (action === 'record-deposit' && !await requestActionDialog({
+      title: 'Record security deposit?',
+      message: `Confirm that you received ${money(item.securityDeposit)}. The unit will be reserved and hidden from rental listings.`,
+      confirmLabel: 'Record deposit'
+    })) return
     if (page === 'properties' && action === 'units') {
       setUnitProperty(item)
       return
     }
     if (page === 'properties' && action === 'assign-manager') {
       setManagerProperty(item)
+      return
+    }
+    if (page === 'users' && action === 'delete-manager') {
+      setManagerToDelete(item)
       return
     }
     if (page === 'properties' && action === 'edit') {
@@ -812,6 +854,7 @@ function ResourcePage({ page, user, onToast }) {
       let response
       if (page === 'applications' && action === 'withdraw') response = await api.post(`/applications/${id}/withdraw`)
       else if (page === 'applications') response = await api.patch(`/applications/${id}/status`, { status: action.toLowerCase() })
+      else if (page === 'leases' && action === 'record-deposit') response = await api.patch(`/leases/${id}/security-deposit`, {})
       else if (page === 'leases') response = await api.patch(`/leases/${id}/status`, { status: action.toLowerCase() })
       else if (page === 'maintenance') response = await api.patch(`/maintenance/${id}/status`, { status: action.toLowerCase().replace(/\s+/g, '_') })
       else if (page === 'payments') response = await api.post(`/payments/${id}/void`, { reason: reason.trim() })
@@ -829,6 +872,20 @@ function ResourcePage({ page, user, onToast }) {
         onToast('Property deleted.')
         return
       } else if (page === 'users') {
+        if (action === 'delete-user') {
+          await api.delete(`/users/${id}`)
+          setItems((current) => current.filter((entry) => (entry._id || entry.id) !== id))
+          const remainingTotal = Math.max(0, total - 1)
+          const remainingPages = Math.max(1, Math.ceil(remainingTotal / 10))
+          setTotal(remainingTotal)
+          setTotalPages(remainingPages)
+          if (pageNumber > remainingPages) {
+            setPageNumber(remainingPages)
+            setLoading(true)
+          }
+          onToast('User and linked records permanently deleted.')
+          return
+        }
         response = await api.patch(`/users/${id}`, { isActive: !item.isActive })
       }
       const payload = response?.data
@@ -838,7 +895,11 @@ function ResourcePage({ page, user, onToast }) {
         const status = action === 'withdraw' ? 'withdrawn' : action.toLowerCase().replace(/\s+/g, '_')
         setItems((current) => current.map((entry) => (entry._id || entry.id) === id ? { ...entry, status } : entry))
       }
-      onToast(action === 'void' ? 'Payment voided with a reason.' : `Record updated: ${titleCase(action)}.`)
+      onToast(action === 'void'
+        ? 'Payment voided with a reason.'
+        : action === 'record-deposit'
+          ? 'Security deposit recorded. This unit is no longer listed for rent.'
+          : `Record updated: ${titleCase(action)}.`)
     } catch (cause) {
       onToast(getErrorMessage(cause))
     }
@@ -868,7 +929,9 @@ function ResourcePage({ page, user, onToast }) {
       setCreateOpen(false)
       setEditingProperty(null)
       const recordName = { properties: 'Property', leases: 'Lease', payments: 'Payment', maintenance: 'Maintenance request', users: 'User' }[page] || 'Record'
-      onToast(`${recordName} ${editingProperty ? 'updated' : 'saved'} successfully.`)
+      onToast(page === 'payments' && payload.securityDepositRecorded
+        ? 'Payment recorded. The security deposit is now marked as paid, and the unit is no longer listed for rent.'
+        : `${recordName} ${editingProperty ? 'updated' : 'saved'} successfully.`)
     } catch (cause) {
       setCreateError(getErrorMessage(cause))
     } finally {
@@ -878,7 +941,7 @@ function ResourcePage({ page, user, onToast }) {
   const columns = {
     properties: ['Property', 'Address', 'Units', 'Status'],
     applications: ['Applicant', 'Unit', 'Submitted', 'Status'],
-    leases: ['Tenant', 'Property / unit', 'Term', 'Status'],
+    leases: ['Tenant', 'Property / unit', 'Term', 'Security deposit', 'Status'],
     payments: ['Tenant', 'Reference ID', 'Period', 'Date', 'Amount', 'Status'],
     maintenance: ['Request', 'Property / unit', 'Priority', 'Updated', 'Status'],
     tenants: ['Tenant', 'Contact', 'Property', 'Status'],
@@ -947,6 +1010,25 @@ function ResourcePage({ page, user, onToast }) {
           onToast('Property assigned to manager.')
         }}
       />}
+      {managerToDelete && <ManagerDeletionDialog
+        manager={managerToDelete}
+        onClose={() => setManagerToDelete(null)}
+        onDeleted={() => {
+          const id = managerToDelete._id || managerToDelete.id
+          setItems((current) => current.filter((item) => (item._id || item.id) !== id))
+          const remainingTotal = Math.max(0, total - 1)
+          const remainingPages = Math.max(1, Math.ceil(remainingTotal / 10))
+          setTotal(remainingTotal)
+          setTotalPages(remainingPages)
+          if (pageNumber > remainingPages) {
+            setPageNumber(remainingPages)
+            setLoading(true)
+          }
+          setManagerToDelete(null)
+          onToast('Manager deleted. Properties and records were transferred to the replacement manager.')
+        }}
+      />}
+      {actionDialog && <ActionDialog config={actionDialog} onResolve={resolveActionDialog} />}
     </div>
   )
 }
@@ -963,7 +1045,7 @@ function ResourceCells({ page, item }) {
   if (page === 'properties') return <><td><div className="property-cell"><div className="property-thumb palm" style={propertyImage ? { backgroundImage: `url("${propertyImage}")` } : undefined} /><strong>{name}</strong></div></td><td>{formatAddress(item.address) || item.region || '—'}</td><td>{item.unitCount ?? item.units?.length ?? '—'}</td><td>{badge}</td></>
   if (page === 'payments') return <><td>{tenant?.name || 'Tenant'}</td><td>{item.referenceId || (item._id ? `IH-PAY-${String(item._id).toUpperCase()}` : '—')}</td><td>{item.period || formatDate(item.dueDate)}</td><td>{formatDate(item.paymentDate || item.paidAt)}</td><td>{money(item.amount)}</td><td>{badge}</td></>
   if (page === 'applications') return <><td>{tenant?.name || name}</td><td>{unit.unitNumber || '—'}</td><td>{formatDate(item.createdAt)}</td><td>{badge}</td></>
-  if (page === 'leases') return <><td>{tenant?.name || 'Tenant'}</td><td>{property?.name || unit.unitNumber || '—'}</td><td>{formatDate(item.startDate)} – {formatDate(item.endDate)}</td><td>{badge}</td></>
+  if (page === 'leases') return <><td>{tenant?.name || 'Tenant'}</td><td>{property?.name || unit.unitNumber || '—'}</td><td>{formatDate(item.startDate)} – {formatDate(item.endDate)}</td><td><span className={`status-pill ${item.securityDepositPaidAt ? 'status-healthy' : 'status-attention'}`}><span />{item.securityDepositPaidAt ? 'Paid' : 'Due'} · {money(item.securityDeposit)}</span></td><td>{badge}</td></>
   if (page === 'maintenance') return <><td><div className="maintenance-title"><strong>{name}</strong><span>{item.category || 'General repair'}</span></div></td><td>{property?.name || unit.unitNumber || '—'}</td><td><span className={`priority-text ${item.priority?.toLowerCase()}`}>{titleCase(item.priority || 'Normal')}</span></td><td>{formatDate(item.updatedAt || item.createdAt)}</td><td>{badge}</td></>
   if (page === 'users') return <><td><div className="tenant-table-name"><div className="tenant-avatar lavender">{initials(item.name || 'User')}</div><strong>{item.name || 'User'}</strong></div></td><td>{item.email || '—'}</td><td>{item.phone || '—'}</td><td>{roleLabel(item.role)}</td></>
   return <><td><div className="tenant-table-name"><div className="tenant-avatar lavender">{initials(item.name || 'Tenant')}</div><strong>{item.name || 'Tenant'}</strong></div></td><td>{item.email || item.phone || '—'}</td><td>{item.propertyName || '—'}</td><td>{badge}</td></>
@@ -987,6 +1069,7 @@ function ResourceActions({ page, item, user, onAction }) {
     }
   }
   if (page === 'leases' && !isTenant) {
+    if (['draft', 'active'].includes(status) && !item.securityDepositPaidAt) actions.push({ label: 'Record deposit', action: 'record-deposit' })
     if (status === 'draft') actions.push({ label: 'Activate', action: 'Active' })
     if (status === 'active') actions.push({ label: 'Terminate', action: 'Terminated' })
   }
@@ -1003,7 +1086,11 @@ function ResourceActions({ page, item, user, onAction }) {
     if (user.role?.toLowerCase() === 'admin') actions.push({ label: 'Assign manager', action: 'assign-manager' })
     actions.push({ label: 'Edit', action: 'edit' }, { label: 'Units', action: 'units' }, { label: 'Delete', action: 'delete' })
   }
-  if (page === 'users' && user.role?.toLowerCase() === 'admin' && !isCurrentUser) actions.push({ label: item.isActive === false ? 'Activate' : 'Deactivate', action: item.isActive === false ? 'activate-user' : 'deactivate-user' })
+  if (page === 'users' && user.role?.toLowerCase() === 'admin' && !isCurrentUser) {
+    actions.push({ label: item.isActive === false ? 'Activate' : 'Deactivate', action: item.isActive === false ? 'activate-user' : 'deactivate-user' })
+    if (item.role === 'tenant') actions.push({ label: 'Delete', action: 'delete-user' })
+    if (item.role === 'landlord') actions.push({ label: 'Delete', action: 'delete-manager' })
+  }
   if (!actions.length) return <span className="no-row-action">{isCurrentUser ? 'Current account' : '—'}</span>
   return <div className="row-actions">{actions.map(({ label, action }) => <button key={action} className={`row-action-button ${['Reject', 'Terminate', 'Void', 'Delete', 'Deactivate'].includes(label) ? 'danger' : ''}`} onClick={() => onAction(action)}>{label}</button>)}</div>
 }
@@ -1058,6 +1145,101 @@ function PropertyManagerDialog({ property, onClose, onAssigned }) {
         </select></label>
         <button className="button button-primary auth-submit" disabled={loading || saving || managers.length === 0}>
           {saving ? 'Assigning…' : 'Assign manager'} <ArrowRight size={16} />
+        </button>
+      </form>
+    </section>
+  </div>
+}
+
+function ActionDialog({ config, onResolve, nested = false }) {
+  const [value, setValue] = useState('')
+  const isPrompt = config.type === 'prompt'
+  const closeValue = isPrompt ? null : false
+  const titleId = 'action-dialog-title'
+
+  return <div
+    className={`dialog-backdrop${nested ? ' nested-dialog' : ''}`}
+    role="presentation"
+    onMouseDown={(event) => { if (event.target === event.currentTarget) onResolve(closeValue) }}
+  >
+    <section className="auth-dialog record-dialog action-dialog" role={isPrompt ? 'dialog' : 'alertdialog'} aria-modal="true" aria-labelledby={titleId}>
+      <button className="dialog-close icon-button" aria-label="Close dialog" onClick={() => onResolve(closeValue)}><X size={19} /></button>
+      <div className="record-heading">
+        <div className="eyebrow">PROPERTY OPERATIONS</div>
+        <h2 id={titleId}>{config.title}</h2>
+        <p>{config.message}</p>
+      </div>
+      <form className="auth-form record-form" onSubmit={(event) => {
+        event.preventDefault()
+        onResolve(isPrompt ? value : true)
+      }}>
+        {isPrompt && <label>{config.inputLabel}<textarea
+          autoFocus
+          maxLength="500"
+          placeholder={config.inputPlaceholder}
+          value={value}
+          onChange={(event) => setValue(event.target.value)}
+        /></label>}
+        <div className="action-dialog-actions">
+          <button className="button button-secondary" type="button" onClick={() => onResolve(closeValue)}>Cancel</button>
+          <button className={`button ${config.danger ? 'button-danger' : 'button-primary'}`} type="submit">{config.confirmLabel}</button>
+        </div>
+      </form>
+    </section>
+  </div>
+}
+
+function ManagerDeletionDialog({ manager, onClose, onDeleted }) {
+  const [managers, setManagers] = useState([])
+  const [managerId, setManagerId] = useState('')
+  const [loading, setLoading] = useState(true)
+  const [saving, setSaving] = useState(false)
+  const [error, setError] = useState('')
+
+  useEffect(() => {
+    let active = true
+    api.get('/users', { params: { role: 'landlord', active: true, page: 1, limit: 100 } })
+      .then(({ data }) => {
+        const result = data.data ?? data
+        if (active) setManagers((Array.isArray(result) ? result : result.items ?? [])
+          .filter((candidate) => String(candidate._id) !== String(manager._id)))
+      })
+      .catch((cause) => { if (active) setError(getErrorMessage(cause)) })
+      .finally(() => { if (active) setLoading(false) })
+    return () => { active = false }
+  }, [manager._id])
+
+  const submit = async (event) => {
+    event.preventDefault()
+    setSaving(true)
+    setError('')
+    try {
+      await api.delete(`/users/${manager._id}`, { data: { replacementManagerId: managerId } })
+      onDeleted()
+    } catch (cause) {
+      setError(getErrorMessage(cause))
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  return <div className="dialog-backdrop" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget && !saving) onClose() }}>
+    <section className="auth-dialog record-dialog" role="dialog" aria-modal="true" aria-labelledby="delete-manager-title">
+      <button className="dialog-close icon-button" aria-label="Close dialog" disabled={saving} onClick={onClose}><X size={19} /></button>
+      <div className="auth-heading record-heading">
+        <div className="eyebrow">PROPERTY OPERATIONS</div>
+        <h2 id="delete-manager-title">Delete manager</h2>
+        <p>Properties and tenant history will be transferred to the selected manager. Historical activity will show that manager as the recorder.</p>
+      </div>
+      {error && <div className="form-error" role="alert">{error}</div>}
+      {!loading && managers.length === 0 && !error && <div className="form-hint">Create or activate another property manager before deleting this account.</div>}
+      <form className="auth-form record-form" onSubmit={submit}>
+        <label>Replacement manager<select required value={managerId} onChange={(event) => setManagerId(event.target.value)} disabled={loading || saving}>
+          <option value="">{loading ? 'Loading managers…' : 'Select a manager'}</option>
+          {managers.map((candidate) => <option key={candidate._id} value={candidate._id}>{candidate.name} ({candidate.email})</option>)}
+        </select></label>
+        <button className="button button-primary auth-submit" disabled={loading || saving || managers.length === 0}>
+          {saving ? 'Transferring and deleting…' : 'Transfer records and delete'} <ArrowRight size={16} />
         </button>
       </form>
     </section>
@@ -1302,6 +1484,7 @@ function UnitManagerDialog({ property, onClose, onToast, onUnitsChanged }) {
   const [editorOpen, setEditorOpen] = useState(false)
   const [editingUnit, setEditingUnit] = useState(null)
   const [saving, setSaving] = useState(false)
+  const [unitToDelete, setUnitToDelete] = useState(null)
 
   useEffect(() => {
     let active = true
@@ -1338,8 +1521,10 @@ function UnitManagerDialog({ property, onClose, onToast, onUnitsChanged }) {
     }
   }
 
-  const deleteUnit = async (unit) => {
-    if (!window.confirm(`Delete unit ${unit.unitNumber}?`)) return
+  const deleteUnit = (unit) => setUnitToDelete(unit)
+
+  const confirmDeleteUnit = async (unit) => {
+    setSaving(true)
     try {
       await api.delete(`/units/${unit._id}`)
       const updatedUnits = units.filter((entry) => entry._id !== unit._id)
@@ -1348,6 +1533,8 @@ function UnitManagerDialog({ property, onClose, onToast, onUnitsChanged }) {
       onToast('Unit deleted.')
     } catch (cause) {
       setError(getErrorMessage(cause))
+    } finally {
+      setSaving(false)
     }
   }
 
@@ -1360,7 +1547,7 @@ function UnitManagerDialog({ property, onClose, onToast, onUnitsChanged }) {
         {units.map((unit) => <div className="unit-row" key={unit._id}>
           <div className="unit-number"><strong>{unit.unitNumber}</strong><span>{unit.bedrooms} bed · {unit.bathrooms} bath</span></div>
           <strong className="unit-rent">{money(unit.monthlyRent ?? unit.rent)}<small> / mo</small></strong>
-          <span className={`status-pill ${['vacant', 'available'].includes(unit.status) ? 'status-healthy' : 'status-attention'}`}><span />{titleCase(unit.status || 'Vacant')}</span>
+          <span className={`status-pill ${['vacant', 'available'].includes(unit.status) && !unit.depositReserved ? 'status-healthy' : 'status-attention'}`}><span />{unit.depositReserved ? 'Reserved' : titleCase(unit.status || 'Vacant')}</span>
           <button className="row-action-button" onClick={() => { setEditingUnit(unit); setEditorOpen(true) }}>Edit</button>
           <button className="row-action-button danger" onClick={() => deleteUnit(unit)}>Delete</button>
         </div>)}
@@ -1368,6 +1555,20 @@ function UnitManagerDialog({ property, onClose, onToast, onUnitsChanged }) {
       <button className="button button-primary unit-add-button" onClick={() => { setEditingUnit(null); setEditorOpen(true) }}><Plus size={16} /> Add unit</button>
       {editorOpen && <UnitEditor unit={editingUnit} saving={saving} onClose={() => { setEditorOpen(false); setEditingUnit(null) }} onSubmit={saveUnit} />}
     </section>
+    {unitToDelete && <ActionDialog
+      nested
+      config={{
+        title: `Delete unit ${unitToDelete.unitNumber}?`,
+        message: 'This action cannot be undone.',
+        confirmLabel: 'Delete unit',
+        danger: true
+      }}
+      onResolve={(confirmed) => {
+        const unit = unitToDelete
+        setUnitToDelete(null)
+        if (confirmed) confirmDeleteUnit(unit)
+      }}
+    />}
   </div>
 }
 

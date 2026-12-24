@@ -541,6 +541,17 @@ kbd {
 .button-secondary:hover {
   border-color: #d6d4ef;
   background: #fcfbff;
+}
+
+.button-danger {
+  border: 0.0625rem solid #b95e59;
+  background: #b95e59;
+  color: #fff;
+}
+
+.button-danger:hover {
+  border-color: #a84c47;
+  background: #a84c47;
   color: #5751c3;
 }
 
@@ -2611,6 +2622,24 @@ kbd {
 
 .record-form {
   gap: 0.6875rem;
+}
+
+.action-dialog textarea {
+  min-height: 6rem;
+  width: 100%;
+  resize: vertical;
+  padding: 0.625rem;
+  border: 0.0625rem solid #e9e9ef;
+  border-radius: 0.375rem;
+  color: #555565;
+  font: inherit;
+}
+
+.action-dialog-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 0.625rem;
+  margin-top: 0.375rem;
 }
 
 .form-row {

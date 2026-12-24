@@ -87,7 +87,8 @@ test('public listing cards cycle through gallery photos for units at the same pr
   const originals = {
     propertyFind: Property.find,
     unitFind: Unit.find,
-    unitCountDocuments: Unit.countDocuments
+    unitCountDocuments: Unit.countDocuments,
+    leaseDistinct: Lease.distinct
   };
   const propertyId = new mongoose.Types.ObjectId();
   const unitIds = Array.from({ length: 3 }, () => new mongoose.Types.ObjectId());
@@ -97,6 +98,7 @@ test('public listing cards cycle through gallery photos for units at the same pr
     'data:image/jpeg;base64,UGhvdG8='
   ];
   let propertyFindCalls = 0;
+  let observedUnitFilter;
   Property.find = () => {
     propertyFindCalls += 1;
     if (propertyFindCalls === 1) return { select: async () => [{ _id: propertyId }] };
@@ -118,7 +120,9 @@ test('public listing cards cycle through gallery photos for units at the same pr
       }
     };
   };
-  Unit.find = () => ({
+  Unit.find = (filter) => {
+    observedUnitFilter = filter;
+    return ({
     sort() { return this; },
     skip() { return this; },
     limit: async () => unitIds.map((_id) => ({
@@ -127,12 +131,15 @@ test('public listing cards cycle through gallery photos for units at the same pr
       propertyId,
       toObject() { return { _id, status: 'vacant', propertyId }; }
     }))
-  });
+    });
+  };
   Unit.countDocuments = async () => unitIds.length;
+  Lease.distinct = async () => [unitIds[2]];
 
   try {
     const response = await request(app).get('/api/v1/listings');
     assert.equal(response.status, 200);
+    assert.deepEqual(observedUnitFilter._id.$nin, [unitIds[2]]);
     const assignedPhotos = response.body.data.map(({ propertyId: propertyData }) => propertyData.image);
     assert.equal(new Set(assignedPhotos).size, photos.length);
     assert.deepEqual(new Set(assignedPhotos), new Set(photos));
@@ -140,11 +147,13 @@ test('public listing cards cycle through gallery photos for units at the same pr
     Property.find = originals.propertyFind;
     Unit.find = originals.unitFind;
     Unit.countDocuments = originals.unitCountDocuments;
+    Lease.distinct = originals.leaseDistinct;
   }
 });
 
 test('public listing details return gallery data only for an available unit and active property', async () => {
   const originalFindOne = Unit.findOne;
+  const originalLeaseExists = Lease.exists;
   const unitId = new mongoose.Types.ObjectId();
   const listing = {
     _id: unitId,
@@ -158,6 +167,7 @@ test('public listing details return gallery data only for an available unit and 
   };
   let filter;
   let populateOptions;
+  Lease.exists = async () => null;
   Unit.findOne = (query) => {
     filter = query;
     return {
@@ -176,6 +186,32 @@ test('public listing details return gallery data only for an available unit and 
     assert.match(populateOptions.select, /images/);
   } finally {
     Unit.findOne = originalFindOne;
+    Lease.exists = originalLeaseExists;
+  }
+});
+
+test('public listing details hide units reserved by a paid security deposit', async () => {
+  const originals = [Lease.exists, Unit.findOne];
+  const unitId = new mongoose.Types.ObjectId();
+  let unitLookupCalled = false;
+  Lease.exists = async (filter) => {
+    assert.equal(String(filter.unitId), String(unitId));
+    assert.ok(filter.securityDepositPaidAt);
+    return { _id: new mongoose.Types.ObjectId() };
+  };
+  Unit.findOne = () => {
+    unitLookupCalled = true;
+    throw new Error('Reserved unit should not be loaded');
+  };
+
+  try {
+    const response = await request(app).get(`/api/v1/listings/${unitId}`);
+    assert.equal(response.status, 404);
+    assert.equal(response.body.error.message, 'Listing not found');
+    assert.equal(unitLookupCalled, false);
+  } finally {
+    Lease.exists = originals[0];
+    Unit.findOne = originals[1];
   }
 });
 
@@ -336,6 +372,8 @@ test('favorites persist on the authenticated user and only available listings ca
   const originals = [
     [User, 'findById', User.findById],
     [User, 'updateOne', User.updateOne],
+    [Lease, 'distinct', Lease.distinct],
+    [Lease, 'exists', Lease.exists],
     [Unit, 'find', Unit.find],
     [Unit, 'findById', Unit.findById]
   ];
@@ -359,6 +397,8 @@ test('favorites persist on the authenticated user and only available listings ca
     updates.push({ filter, update, options });
     return { matchedCount: 1 };
   };
+  Lease.distinct = async () => [];
+  Lease.exists = async () => null;
   Unit.find = (filter) => {
     observedFavoriteFilter = filter;
     return {
@@ -594,10 +634,18 @@ test('lease payment route records a payment at the documented endpoint', async (
   const propertyId = new mongoose.Types.ObjectId();
   let recordedPayment;
   let createdNotification;
+  let savedLease = false;
   User.findById = () => ({
     select: async () => ({ _id: userId, role: 'landlord', isActive: true })
   });
-  Lease.findById = async () => ({ _id: leaseId, status: 'active', unitId, tenantId });
+  const lease = {
+    _id: leaseId,
+    status: 'active',
+    unitId,
+    tenantId,
+    async save() { savedLease = true; return this; }
+  };
+  Lease.findById = async () => lease;
   Unit.findById = async () => ({ propertyId });
   Property.findById = async () => ({ _id: propertyId, managerId: userId, isActive: true });
   Payment.create = async (payment) => {
@@ -624,12 +672,16 @@ test('lease payment route records a payment at the documented endpoint', async (
       });
     assert.equal(response.status, 201);
     assert.equal(response.body.payment.amount, 7200);
+    assert.equal(response.body.securityDepositRecorded, true);
     assert.equal(String(recordedPayment.leaseId), String(leaseId));
     assert.equal(String(recordedPayment.tenantId), String(tenantId));
     assert.equal(String(recordedPayment.recordedBy), String(userId));
     assert.equal(recordedPayment.status, 'recorded');
     assert.equal(recordedPayment.currency, 'TTD');
     assert.equal(recordedPayment.reference, 'RCPT-123');
+    assert.ok(lease.securityDepositPaidAt);
+    assert.equal(String(lease.securityDepositRecordedBy), String(userId));
+    assert.equal(savedLease, true);
     assert.equal(createdNotification.type, 'payment_recorded');
     assert.equal(createdNotification.destination, 'payments');
     assert.equal(String(createdNotification.resourceId), String(recordedPayment._id));
@@ -643,12 +695,116 @@ test('lease payment route records a payment at the documented endpoint', async (
   }
 });
 
+test('lease list marks existing recorded payments as security deposits paid', async () => {
+  const managerId = new mongoose.Types.ObjectId();
+  const leaseId = new mongoose.Types.ObjectId();
+  const tenantId = new mongoose.Types.ObjectId();
+  const unitId = new mongoose.Types.ObjectId();
+  const paymentDate = new Date('2026-12-12T00:00:00.000Z');
+  let savedLease = false;
+  let observedPaymentFilter;
+  const lease = {
+    _id: leaseId,
+    status: 'active',
+    unitId,
+    tenantId,
+    async save() { savedLease = true; return this; }
+  };
+  const paymentQuery = {
+    select() { return this; },
+    sort() { return this; },
+    then(resolve, reject) {
+      return Promise.resolve([{
+        leaseId,
+        paymentDate,
+        createdAt: paymentDate,
+        recordedBy: managerId
+      }]).then(resolve, reject);
+    }
+  };
+  const originals = [
+    [User, 'findById', User.findById],
+    [Lease, 'find', Lease.find],
+    [Lease, 'countDocuments', Lease.countDocuments],
+    [Payment, 'find', Payment.find]
+  ];
+  User.findById = () => ({ select: async () => ({ _id: managerId, role: 'landlord', isActive: true }) });
+  Lease.find = () => ({
+    populate() { return this; },
+    sort() { return this; },
+    skip() { return this; },
+    limit: async () => [lease]
+  });
+  Lease.countDocuments = async () => 1;
+  Payment.find = (filter) => {
+    observedPaymentFilter = filter;
+    return paymentQuery;
+  };
+
+  try {
+    const token = jwt.sign({ sub: String(managerId) }, process.env.JWT_SECRET);
+    const response = await request(app)
+      .get('/api/v1/leases')
+      .set('Authorization', `Bearer ${token}`);
+    assert.equal(response.status, 200);
+    assert.deepEqual(observedPaymentFilter, {
+      leaseId: { $in: [leaseId] },
+      status: 'recorded'
+    });
+    assert.equal(new Date(response.body.data[0].securityDepositPaidAt).toISOString(), paymentDate.toISOString());
+    assert.equal(String(response.body.data[0].securityDepositRecordedBy), String(managerId));
+    assert.equal(savedLease, true);
+  } finally {
+    for (const [model, key, original] of originals) model[key] = original;
+  }
+});
+
+test('manager can record a lease security deposit and reserve its unit', async () => {
+  const managerId = new mongoose.Types.ObjectId();
+  const leaseId = new mongoose.Types.ObjectId();
+  const tenantId = new mongoose.Types.ObjectId();
+  const unitId = new mongoose.Types.ObjectId();
+  const propertyId = new mongoose.Types.ObjectId();
+  const lease = {
+    _id: leaseId,
+    status: 'draft',
+    unitId,
+    tenantId,
+    securityDeposit: 3900,
+    async save() { return this; }
+  };
+  const originals = [
+    [User, 'findById', User.findById],
+    [Lease, 'findById', Lease.findById],
+    [Unit, 'findById', Unit.findById],
+    [Property, 'findById', Property.findById]
+  ];
+  User.findById = () => ({ select: async () => ({ _id: managerId, role: 'landlord', isActive: true }) });
+  Lease.findById = async () => lease;
+  Unit.findById = async () => ({ propertyId });
+  Property.findById = async () => ({ _id: propertyId, managerId, isActive: true });
+
+  try {
+    const token = jwt.sign({ sub: String(managerId) }, process.env.JWT_SECRET);
+    const response = await request(app)
+      .patch(`/api/v1/leases/${leaseId}/security-deposit`)
+      .set('Authorization', `Bearer ${token}`)
+      .send({});
+    assert.equal(response.status, 200);
+    assert.ok(response.body.lease.securityDepositPaidAt);
+    assert.equal(String(response.body.lease.securityDepositRecordedBy), String(managerId));
+  } finally {
+    for (const [model, key, original] of originals) model[key] = original;
+  }
+});
+
 test('submitted rental applications notify the property manager', async () => {
   const originals = [
     [User, 'findById', User.findById],
     [User, 'updateOne', User.updateOne],
     [Application, 'exists', Application.exists],
     [Application, 'create', Application.create],
+    [Lease, 'exists', Lease.exists],
     [Unit, 'findById', Unit.findById],
     [Property, 'findById', Property.findById]
   ];
@@ -666,6 +822,7 @@ test('submitted rental applications notify the property manager', async () => {
   };
   Application.exists = async () => false;
   Application.create = async (application) => ({ _id: applicationId, ...application });
+  Lease.exists = async () => null;
   Unit.findById = async () => ({ _id: unitId, propertyId, status: 'vacant', unitNumber: 'A1' });
   Property.findById = async () => ({ _id: propertyId, name: 'Palm Court', managerId, isActive: true });
 
@@ -801,6 +958,195 @@ test('admins cannot deactivate their own account', async () => {
   } finally {
     User.findById = originalFindById;
     User.findByIdAndUpdate = originalFindByIdAndUpdate;
+  }
+});
+
+test('admins can delete a tenant and all records linked to that tenant', async () => {
+  const adminId = new mongoose.Types.ObjectId();
+  const tenantId = new mongoose.Types.ObjectId();
+  const leaseId = new mongoose.Types.ObjectId();
+  const applicationId = new mongoose.Types.ObjectId();
+  const paymentId = new mongoose.Types.ObjectId();
+  const maintenanceRequestId = new mongoose.Types.ObjectId();
+  const unitId = new mongoose.Types.ObjectId();
+  const admin = { _id: adminId, role: 'admin', isActive: true };
+  const tenant = { _id: tenantId, role: 'tenant', isActive: true };
+  const unit = {
+    _id: unitId,
+    status: 'occupied',
+    async save(options) { assert.ok(options.session); }
+  };
+  const deletedCollections = [];
+  const notificationUpdates = [];
+  const makeQuery = (value) => ({
+    select() { return this; },
+    session() { return this; },
+    then(resolve, reject) { return Promise.resolve(value).then(resolve, reject); }
+  });
+  const session = {
+    async withTransaction(operation) { await operation(); },
+    async endSession() {}
+  };
+  const originals = [
+    [mongoose, 'startSession', mongoose.startSession],
+    [User, 'findById', User.findById],
+    [User, 'updateMany', User.updateMany],
+    [User, 'deleteOne', User.deleteOne],
+    [Lease, 'find', Lease.find],
+    [Lease, 'exists', Lease.exists],
+    [Lease, 'deleteMany', Lease.deleteMany],
+    [Application, 'find', Application.find],
+    [Application, 'deleteMany', Application.deleteMany],
+    [Payment, 'find', Payment.find],
+    [Payment, 'deleteMany', Payment.deleteMany],
+    [MaintenanceRequest, 'find', MaintenanceRequest.find],
+    [MaintenanceRequest, 'updateMany', MaintenanceRequest.updateMany],
+    [MaintenanceRequest, 'deleteMany', MaintenanceRequest.deleteMany],
+    [Unit, 'findById', Unit.findById]
+  ];
+  mongoose.startSession = async () => session;
+  User.findById = (id) => makeQuery(String(id) === String(adminId) ? admin : tenant);
+  User.updateMany = async (filter, update, options) => {
+    notificationUpdates.push({ filter, update, options });
+    return { modifiedCount: 1 };
+  };
+  User.deleteOne = async (filter, options) => {
+    assert.equal(String(filter._id), String(tenantId));
+    assert.equal(options.session, session);
+    deletedCollections.push('users');
+    return { deletedCount: 1 };
+  };
+  Lease.find = (filter) => {
+    assert.equal(String(filter.tenantId), String(tenantId));
+    return makeQuery([{ _id: leaseId, unitId, status: 'active' }]);
+  };
+  Lease.exists = (filter) => {
+    assert.equal(String(filter.unitId), String(unitId));
+    return makeQuery(null);
+  };
+  Lease.deleteMany = async (_filter, options) => {
+    assert.equal(options.session, session);
+    deletedCollections.push('leases');
+  };
+  Application.find = () => makeQuery([{ _id: applicationId }]);
+  Application.deleteMany = async (_filter, options) => {
+    assert.equal(options.session, session);
+    deletedCollections.push('applications');
+  };
+  Payment.find = () => makeQuery([{ _id: paymentId }]);
+  Payment.deleteMany = async (_filter, options) => {
+    assert.equal(options.session, session);
+    deletedCollections.push('payments');
+  };
+  MaintenanceRequest.find = () => makeQuery([{ _id: maintenanceRequestId }]);
+  MaintenanceRequest.updateMany = async (_filter, _update, options) => {
+    assert.equal(options.session, session);
+  };
+  MaintenanceRequest.deleteMany = async (_filter, options) => {
+    assert.equal(options.session, session);
+    deletedCollections.push('maintenance requests');
+  };
+  Unit.findById = () => makeQuery(unit);
+
+  try {
+    const token = jwt.sign({ sub: String(adminId) }, process.env.JWT_SECRET);
+    const response = await request(app)
+      .delete(`/api/v1/users/${tenantId}`)
+      .set('Authorization', `Bearer ${token}`);
+    assert.equal(response.status, 204);
+    assert.deepEqual(deletedCollections.sort(), ['applications', 'leases', 'maintenance requests', 'payments', 'users'].sort());
+    assert.equal(unit.status, 'vacant');
+    assert.equal(notificationUpdates.length, 1);
+    assert.deepEqual(notificationUpdates[0].update.$pull.notifications.resourceId.$in, [
+      leaseId, applicationId, paymentId, maintenanceRequestId
+    ]);
+  } finally {
+    for (const [target, key, original] of originals) target[key] = original;
+  }
+});
+
+test('admins can transfer manager records before deleting a manager', async () => {
+  const adminId = new mongoose.Types.ObjectId();
+  const managerId = new mongoose.Types.ObjectId();
+  const replacementManagerId = new mongoose.Types.ObjectId();
+  const propertyId = new mongoose.Types.ObjectId();
+  const admin = { _id: adminId, role: 'admin', isActive: true };
+  const manager = { _id: managerId, role: 'landlord', isActive: true };
+  const replacementManager = { _id: replacementManagerId, role: 'landlord', isActive: true };
+  const updates = [];
+  let deletedManager = false;
+  const makeQuery = (value) => ({
+    select() { return this; },
+    session() { return this; },
+    then(resolve, reject) { return Promise.resolve(value).then(resolve, reject); }
+  });
+  const session = {
+    async withTransaction(operation) { await operation(); },
+    async endSession() {}
+  };
+  const originals = [
+    [mongoose, 'startSession', mongoose.startSession],
+    [User, 'findById', User.findById],
+    [User, 'findOne', User.findOne],
+    [User, 'deleteOne', User.deleteOne],
+    [Property, 'find', Property.find],
+    [Property, 'updateMany', Property.updateMany],
+    [Lease, 'updateMany', Lease.updateMany],
+    [Application, 'updateMany', Application.updateMany],
+    [Payment, 'updateMany', Payment.updateMany],
+    [MaintenanceRequest, 'updateMany', MaintenanceRequest.updateMany]
+  ];
+  mongoose.startSession = async () => session;
+  User.findById = (id) => makeQuery(String(id) === String(adminId) ? admin : manager);
+  User.findOne = (filter) => {
+    assert.equal(String(filter._id), String(replacementManagerId));
+    assert.equal(filter.role, 'landlord');
+    assert.equal(filter.isActive, true);
+    return makeQuery(replacementManager);
+  };
+  User.deleteOne = async (filter, options) => {
+    assert.equal(String(filter._id), String(managerId));
+    assert.equal(options.session, session);
+    deletedManager = true;
+    return { deletedCount: 1 };
+  };
+  Property.find = () => makeQuery([{ _id: propertyId }]);
+  Property.updateMany = async (filter, update, options) => {
+    updates.push({ collection: 'properties', filter, update, options });
+  };
+  Lease.updateMany = async (filter, update, options) => {
+    updates.push({ collection: 'leases', filter, update, options });
+  };
+  Application.updateMany = async (filter, update, options) => {
+    updates.push({ collection: 'applications', filter, update, options });
+  };
+  Payment.updateMany = async (filter, update, options) => {
+    updates.push({ collection: 'payments', filter, update, options });
+  };
+  MaintenanceRequest.updateMany = async (filter, update, options) => {
+    updates.push({ collection: 'maintenance', filter, update, options });
+  };
+
+  try {
+    const token = jwt.sign({ sub: String(adminId) }, process.env.JWT_SECRET);
+    const response = await request(app)
+      .delete(`/api/v1/users/${managerId}`)
+      .set('Authorization', `Bearer ${token}`)
+      .send({ replacementManagerId: String(replacementManagerId) });
+    assert.equal(response.status, 204);
+    assert.equal(deletedManager, true);
+    assert.ok(updates.some(({ collection, update }) => (
+      collection === 'properties' && String(update.$set.managerId) === String(replacementManagerId)
+    )));
+    assert.ok(updates.some(({ collection, update }) => (
+      collection === 'leases' && String(update.$set.landlordId) === String(replacementManagerId)
+    )));
+    assert.ok(updates.some(({ collection, update }) => (
+      collection === 'payments' && String(update.$set['history.$[entry].by']) === String(replacementManagerId)
+    )));
+    assert.ok(updates.every(({ options }) => options.session === session));
+  } finally {
+    for (const [target, key, original] of originals) target[key] = original;
   }
 });
 
@@ -1032,6 +1378,7 @@ test('application status updates return populated applicant and unit details', a
     userFindById: User.findById,
     userUpdateOne: User.updateOne,
     applicationFindById: Application.findById,
+    leaseExists: Lease.exists,
     unitFindById: Unit.findById,
     propertyFindById: Property.findById
   };
@@ -1066,6 +1413,7 @@ test('application status updates return populated applicant and unit details', a
     return { matchedCount: 1 };
   };
   Application.findById = async () => application;
+  Lease.exists = async () => null;
   Unit.findById = async () => ({ _id: unitId, propertyId, status: 'vacant' });
   Property.findById = async () => ({ _id: propertyId, managerId, isActive: true });
   try {
@@ -1085,6 +1433,7 @@ test('application status updates return populated applicant and unit details', a
     User.findById = originals.userFindById;
     User.updateOne = originals.userUpdateOne;
     Application.findById = originals.applicationFindById;
+    Lease.exists = originals.leaseExists;
     Unit.findById = originals.unitFindById;
     Property.findById = originals.propertyFindById;
   }

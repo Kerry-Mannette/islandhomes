@@ -2,9 +2,11 @@ import { Router } from 'express';
 import { z } from 'zod';
 import { Property } from '../models/Property.js';
 import { Unit } from '../models/Unit.js';
+import { Lease } from '../models/Lease.js';
 import { validate } from '../middleware/validate.js';
 import { ApiError, asyncHandler } from '../utils/apiError.js';
 import { getPagination, pageInfo } from '../utils/pagination.js';
+import { depositReservedLeaseFilter, hasPaidSecurityDepositReservation } from '../utils/access.js';
 
 const router = Router();
 const listingQuerySchema = z.object({
@@ -69,6 +71,10 @@ router.get('/', validate(z.object({
   const { propertyFilter, unitFilter } = buildListingFilters(query);
   const properties = await Property.find(propertyFilter).select('_id');
   unitFilter.propertyId = { $in: properties.map(({ _id }) => _id) };
+  const depositReservedUnitIds = await Lease.distinct('unitId', {
+    ...depositReservedLeaseFilter()
+  });
+  unitFilter._id = { $nin: depositReservedUnitIds };
 
   const [units, total] = await Promise.all([
     Unit.find(unitFilter).sort({ monthlyRent: 1, rent: 1, createdAt: -1 }).skip(skip).limit(limit),
@@ -111,6 +117,8 @@ router.get('/:unitId', validate(z.object({
   params: z.object({ unitId: z.string().regex(/^[a-f\d]{24}$/i) }),
   query: z.object({})
 })), asyncHandler(async (req, res) => {
+  const depositReserved = await hasPaidSecurityDepositReservation(req.params.unitId);
+  if (depositReserved) throw new ApiError(404, 'Listing not found');
   const unit = await Unit.findOne({
     _id: req.params.unitId,
     status: { $in: ['vacant', 'available'] }

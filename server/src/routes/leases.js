@@ -13,6 +13,7 @@ import { getPagination, pageInfo } from '../utils/pagination.js';
 import { positiveTtdAmount } from '../utils/money.js';
 import { paymentRecordSchema } from './payments.js';
 import { createNotification } from '../utils/notifications.js';
+import { getRentPeriods } from '../utils/rent.js';
 
 const router = Router();
 router.use(authenticate);
@@ -59,52 +60,48 @@ function findOverlappingLease(unitId, startDate, endDate, excludeId) {
 router.get('/', asyncHandler(async (req, res) => {
   const { page, limit, skip } = getPagination(req.query);
   const filter = req.user.role === 'admin' ? {} : req.user.role === 'tenant' ? { tenantId: req.user._id } : { landlordId: req.user._id };
-  if (req.query.status) filter.status = req.query.status;
+  if (req.query.status) {
+    const statuses = String(req.query.status).split(',').filter((status) => ['draft', 'active', 'terminated'].includes(status));
+    filter.status = statuses.length > 1 ? { $in: statuses } : statuses[0] || req.query.status;
+  }
   const [leases, total] = await Promise.all([
     Lease.find(filter).populate('tenantId', 'name email').populate('landlordId', 'name email').populate('propertyId', 'name address').populate('unitId', 'unitNumber').sort({ createdAt: -1 }).skip(skip).limit(limit),
     Lease.countDocuments(filter)
   ]);
-  const leasesNeedingDepositSync = leases.filter((lease) => (
-    ['draft', 'active'].includes(lease.status) && !lease.securityDepositPaidAt
-  ));
-  if (leasesNeedingDepositSync.length) {
-    const payments = await Payment.find({
-      leaseId: { $in: leasesNeedingDepositSync.map((lease) => lease._id) },
+  const propertyIds = [...new Set(leases.map((lease) => String(lease.propertyId?._id || lease.propertyId)).filter(Boolean))];
+  if (propertyIds.length) {
+    const allPropertyLeases = await Lease.find({ propertyId: { $in: propertyIds } }).select('_id propertyId');
+    const propertyByLeaseId = new Map(allPropertyLeases.map((lease) => [
+      String(lease._id),
+      String(lease.propertyId?._id || lease.propertyId)
+    ]));
+    const propertyPayments = await Payment.find({
+      $or: [
+        { propertyId: { $in: propertyIds } },
+        { leaseId: { $in: allPropertyLeases.map((lease) => lease._id) } }
+      ],
       status: 'recorded'
-    }).select('leaseId paymentDate recordedBy createdAt').sort({ createdAt: 1, _id: 1 });
-    const paymentByLeaseId = new Map();
-    for (const payment of payments) {
-      const leaseId = String(payment.leaseId);
-      if (!paymentByLeaseId.has(leaseId)) paymentByLeaseId.set(leaseId, payment);
+    }).select('leaseId propertyId type').sort({ createdAt: 1, _id: 1 });
+    const propertiesWithPayments = new Set();
+    const depositLeaseByProperty = new Map();
+    for (const payment of propertyPayments) {
+      const propertyId = String(payment.propertyId || propertyByLeaseId.get(String(payment.leaseId)) || '');
+      if (!propertyId) continue;
+      propertiesWithPayments.add(propertyId);
+      if (payment.type === 'security_deposit' || !depositLeaseByProperty.has(propertyId)) {
+        depositLeaseByProperty.set(propertyId, String(payment.leaseId));
+      }
     }
-    await Promise.all(leasesNeedingDepositSync.map(async (lease) => {
-      const payment = paymentByLeaseId.get(String(lease._id));
-      if (!payment) return;
-      lease.securityDepositPaidAt = payment.createdAt || payment.paymentDate;
-      lease.securityDepositRecordedBy = payment.recordedBy;
-      await lease.save();
-    }));
+    for (const lease of leases) {
+      const propertyId = String(lease.propertyId?._id || lease.propertyId);
+      lease.set('firstPaymentIsDeposit', !propertiesWithPayments.has(propertyId), { strict: false });
+      const depositLeaseId = depositLeaseByProperty.get(propertyId);
+      if (depositLeaseId && String(lease._id) === depositLeaseId && !lease.securityDepositPaidAt) {
+        lease.set('securityDepositPaidAt', new Date(), { strict: false });
+      }
+    }
   }
   res.json({ data: leases, pagination: pageInfo(page, limit, total) });
-}));
-
-router.patch('/:id/security-deposit', authorize('landlord', 'admin'), validate(z.object({
-  body: z.object({}),
-  params: idParams,
-  query: z.object({})
-})), asyncHandler(async (req, res) => {
-  const lease = await Lease.findById(req.params.id);
-  if (!lease) throw new ApiError(404, 'Lease not found');
-  if (!['draft', 'active'].includes(lease.status)) {
-    throw new ApiError(409, 'Security deposits can only be recorded for draft or active leases');
-  }
-  if (lease.securityDepositPaidAt) throw new ApiError(409, 'Security deposit is already recorded as paid');
-  const { property } = await getUnitWithProperty(lease.unitId);
-  if (!canManageProperty(property, req.user)) throw new ApiError(403, 'You do not manage this property');
-  lease.securityDepositPaidAt = new Date();
-  lease.securityDepositRecordedBy = req.user._id;
-  await lease.save();
-  res.json({ lease });
 }));
 
 router.post('/:leaseId/payments', authorize('landlord', 'admin'), validate(z.object({
@@ -114,30 +111,76 @@ router.post('/:leaseId/payments', authorize('landlord', 'admin'), validate(z.obj
 })), asyncHandler(async (req, res) => {
   const lease = await Lease.findById(req.params.leaseId);
   if (!lease) throw new ApiError(404, 'Lease not found');
-  if (lease.status !== 'active') throw new ApiError(409, 'Payments can only be recorded for active leases');
   const { property } = await getUnitWithProperty(lease.unitId);
   if (!canManageProperty(property, req.user)) throw new ApiError(403, 'You do not manage this property');
-  const payment = await Payment.create({
-    ...req.body,
-    leaseId: lease._id,
-    tenantId: lease.tenantId,
-    recordedBy: req.user._id,
-    currency: 'TTD',
-    status: 'recorded',
-    history: [{ action: 'recorded', by: req.user._id }]
-  });
-  let securityDepositRecorded = false;
-  if (!lease.securityDepositPaidAt) {
-    lease.securityDepositPaidAt = new Date();
+  const propertyLeaseIds = await Lease.distinct('_id', { propertyId: property._id });
+  const priorPayment = await Payment.findOne({
+    $or: [
+      { propertyId: property._id },
+      { leaseId: { $in: propertyLeaseIds } }
+    ],
+    status: 'recorded'
+  }).sort({ createdAt: 1, _id: 1 });
+  const paymentType = priorPayment ? 'rent' : 'security_deposit';
+  if (!['draft', 'active'].includes(lease.status)) {
+    throw new ApiError(409, 'Payments can only be recorded for draft or active leases');
+  }
+  if (paymentType === 'rent' && lease.status !== 'active') {
+    throw new ApiError(409, 'Monthly rent payments can only be recorded for active leases');
+  }
+  if (paymentType === 'rent' && !req.body.period) {
+    throw new ApiError(400, 'A rent period is required for monthly rent payments');
+  }
+  const period = paymentType === 'security_deposit'
+    ? getRentPeriods(lease)[0]?.period || new Date(lease.startDate).toISOString().slice(0, 7)
+    : req.body.period;
+  let payment;
+  try {
+    [payment] = await Payment.create([{
+      ...req.body,
+      period,
+      type: paymentType,
+      propertyId: property._id,
+      leaseId: lease._id,
+      tenantId: lease.tenantId,
+      recordedBy: req.user._id,
+      currency: 'TTD',
+      status: 'recorded',
+      history: [{ action: 'recorded', by: req.user._id }]
+    }]);
+  } catch (error) {
+    const depositAlreadyRecorded = error.code === 11000
+      && error.keyPattern?.propertyId
+      && error.keyPattern?.type;
+    if (paymentType !== 'security_deposit' || !depositAlreadyRecorded) throw error;
+    if (lease.status !== 'active' || !req.body.period) {
+      throw new ApiError(409, 'The property security deposit was just recorded. Refresh and record this as a rent payment with its period.');
+    }
+    [payment] = await Payment.create([{
+      ...req.body,
+      period: req.body.period,
+      type: 'rent',
+      propertyId: property._id,
+      leaseId: lease._id,
+      tenantId: lease.tenantId,
+      recordedBy: req.user._id,
+      currency: 'TTD',
+      status: 'recorded',
+      history: [{ action: 'recorded', by: req.user._id }]
+    }]);
+  }
+  const securityDepositRecorded = payment.type === 'security_deposit';
+  if (securityDepositRecorded) {
+    lease.securityDepositPaidAt = payment.paymentDate;
     lease.securityDepositRecordedBy = req.user._id;
     await lease.save();
-    securityDepositRecorded = true;
   }
+  const paymentDescription = securityDepositRecorded ? 'security deposit' : `${payment.period} rent`;
   await createNotification({
     recipientId: lease.tenantId,
     type: 'payment_recorded',
     title: 'Payment recorded',
-    message: `Your ${payment.period} rent payment of TT$${Number(payment.amount).toFixed(2)} was recorded.`,
+    message: `Your ${paymentDescription} payment of TT$${Number(payment.amount).toFixed(2)} was recorded.`,
     destination: 'payments',
     resourceId: payment._id
   });

@@ -822,11 +822,6 @@ function ResourcePage({ page, user, onToast }) {
         return
       }
     }
-    if (action === 'record-deposit' && !await requestActionDialog({
-      title: 'Record security deposit?',
-      message: `Confirm that you received ${money(item.securityDeposit)}. The unit will be reserved and hidden from rental listings.`,
-      confirmLabel: 'Record deposit'
-    })) return
     if (page === 'properties' && action === 'units') {
       setUnitProperty(item)
       return
@@ -854,7 +849,6 @@ function ResourcePage({ page, user, onToast }) {
       let response
       if (page === 'applications' && action === 'withdraw') response = await api.post(`/applications/${id}/withdraw`)
       else if (page === 'applications') response = await api.patch(`/applications/${id}/status`, { status: action.toLowerCase() })
-      else if (page === 'leases' && action === 'record-deposit') response = await api.patch(`/leases/${id}/security-deposit`, {})
       else if (page === 'leases') response = await api.patch(`/leases/${id}/status`, { status: action.toLowerCase() })
       else if (page === 'maintenance') response = await api.patch(`/maintenance/${id}/status`, { status: action.toLowerCase().replace(/\s+/g, '_') })
       else if (page === 'payments') response = await api.post(`/payments/${id}/void`, { reason: reason.trim() })
@@ -897,9 +891,7 @@ function ResourcePage({ page, user, onToast }) {
       }
       onToast(action === 'void'
         ? 'Payment voided with a reason.'
-        : action === 'record-deposit'
-          ? 'Security deposit recorded. This unit is no longer listed for rent.'
-          : `Record updated: ${titleCase(action)}.`)
+        : `Record updated: ${titleCase(action)}.`)
     } catch (cause) {
       onToast(getErrorMessage(cause))
     }
@@ -929,8 +921,8 @@ function ResourcePage({ page, user, onToast }) {
       setCreateOpen(false)
       setEditingProperty(null)
       const recordName = { properties: 'Property', leases: 'Lease', payments: 'Payment', maintenance: 'Maintenance request', users: 'User' }[page] || 'Record'
-      onToast(page === 'payments' && payload.securityDepositRecorded
-        ? 'Payment recorded. The security deposit is now marked as paid, and the unit is no longer listed for rent.'
+        onToast(page === 'payments' && payload.securityDepositRecorded
+          ? 'Security deposit recorded in Payments. The unit is now reserved and hidden from rental listings.'
         : `${recordName} ${editingProperty ? 'updated' : 'saved'} successfully.`)
     } catch (cause) {
       setCreateError(getErrorMessage(cause))
@@ -942,7 +934,7 @@ function ResourcePage({ page, user, onToast }) {
     properties: ['Property', 'Address', 'Units', 'Status'],
     applications: ['Applicant', 'Unit', 'Submitted', 'Status'],
     leases: ['Tenant', 'Property / unit', 'Term', 'Security deposit', 'Status'],
-    payments: ['Tenant', 'Reference ID', 'Period', 'Date', 'Amount', 'Status'],
+    payments: ['Tenant', 'Property', 'Payment type', 'Period', 'Date', 'Amount', 'Status'],
     maintenance: ['Request', 'Property / unit', 'Priority', 'Updated', 'Status'],
     tenants: ['Tenant', 'Contact', 'Property', 'Status'],
     users: ['Name', 'Email', 'Phone', 'Role'],
@@ -1036,14 +1028,14 @@ function ResourcePage({ page, user, onToast }) {
 function ResourceCells({ page, item }) {
   const tenant = item.tenant ?? item.tenantId ?? item.leaseId?.tenantId
   const unit = item.unit ?? item.unitId ?? item.leaseId?.unitId ?? {}
-  const property = item.property ?? item.propertyId ?? item.leaseId?.propertyId ?? unit.propertyId
+  const property = item.property ?? item.leaseId?.propertyId ?? item.propertyId ?? unit.propertyId
   const name = item.name || item.title || tenant?.name || item.applicant?.name || item._id || 'Record'
   const propertyImage = item.image || item.images?.[0]
   const status = item.status || (page === 'payments' ? (item.voidedAt ? 'Voided' : 'Recorded') : page === 'properties' ? (item.isActive === false ? 'Inactive' : 'Managed') : page === 'users' ? (item.isActive === false ? 'Inactive' : 'Active') : 'Unknown')
   const positiveStatus = ['active', 'upcoming', 'vacant', 'resolved', 'recorded', 'paid', 'managed'].includes(status.toLowerCase())
   const badge = <span className={`status-pill ${positiveStatus ? 'status-healthy' : 'status-attention'}`}><span />{titleCase(status)}</span>
   if (page === 'properties') return <><td><div className="property-cell"><div className="property-thumb palm" style={propertyImage ? { backgroundImage: `url("${propertyImage}")` } : undefined} /><strong>{name}</strong></div></td><td>{formatAddress(item.address) || item.region || '—'}</td><td>{item.unitCount ?? item.units?.length ?? '—'}</td><td>{badge}</td></>
-  if (page === 'payments') return <><td>{tenant?.name || 'Tenant'}</td><td>{item.referenceId || (item._id ? `IH-PAY-${String(item._id).toUpperCase()}` : '—')}</td><td>{item.period || formatDate(item.dueDate)}</td><td>{formatDate(item.paymentDate || item.paidAt)}</td><td>{money(item.amount)}</td><td>{badge}</td></>
+  if (page === 'payments') return <><td>{tenant?.name || 'Tenant'}</td><td>{property?.name || '—'}</td><td>{item.type === 'security_deposit' ? 'Security deposit' : 'Rent'}</td><td>{item.type === 'security_deposit' ? 'One-time' : item.period || '—'}</td><td>{formatDate(item.paymentDate || item.paidAt)}</td><td>{money(item.amount)}</td><td>{badge}</td></>
   if (page === 'applications') return <><td>{tenant?.name || name}</td><td>{unit.unitNumber || '—'}</td><td>{formatDate(item.createdAt)}</td><td>{badge}</td></>
   if (page === 'leases') return <><td>{tenant?.name || 'Tenant'}</td><td>{property?.name || unit.unitNumber || '—'}</td><td>{formatDate(item.startDate)} – {formatDate(item.endDate)}</td><td><span className={`status-pill ${item.securityDepositPaidAt ? 'status-healthy' : 'status-attention'}`}><span />{item.securityDepositPaidAt ? 'Paid' : 'Due'} · {money(item.securityDeposit)}</span></td><td>{badge}</td></>
   if (page === 'maintenance') return <><td><div className="maintenance-title"><strong>{name}</strong><span>{item.category || 'General repair'}</span></div></td><td>{property?.name || unit.unitNumber || '—'}</td><td><span className={`priority-text ${item.priority?.toLowerCase()}`}>{titleCase(item.priority || 'Normal')}</span></td><td>{formatDate(item.updatedAt || item.createdAt)}</td><td>{badge}</td></>
@@ -1069,7 +1061,6 @@ function ResourceActions({ page, item, user, onAction }) {
     }
   }
   if (page === 'leases' && !isTenant) {
-    if (['draft', 'active'].includes(status) && !item.securityDepositPaidAt) actions.push({ label: 'Record deposit', action: 'record-deposit' })
     if (status === 'draft') actions.push({ label: 'Activate', action: 'Active' })
     if (status === 'active') actions.push({ label: 'Terminate', action: 'Terminated' })
   }
@@ -1293,7 +1284,7 @@ function CreateRecordDialog({ page, initialProperty, saving, error, onClose, onS
   useEffect(() => {
     let active = true
     const url = isLease ? '/applications' : '/leases'
-    const params = isLease ? { status: 'approved', page: 1, limit: 100 } : { status: 'active', page: 1, limit: 100 }
+    const params = isLease ? { status: 'approved', page: 1, limit: 100 } : { status: isPayment ? 'active,draft' : 'active', page: 1, limit: 100 }
     if (!isLease && !needsLeases) return () => { active = false }
     api.get(url, { params })
       .then(({ data }) => {
@@ -1303,7 +1294,7 @@ function CreateRecordDialog({ page, initialProperty, saving, error, onClose, onS
       .catch((cause) => { if (active) setOptionsError(getErrorMessage(cause)) })
       .finally(() => { if (active) setOptionsLoading(false) })
     return () => { active = false }
-  }, [isLease, needsLeases])
+  }, [isLease, isPayment, needsLeases])
 
   const setField = (field) => (event) => {
     const next = event.target.value
@@ -1367,8 +1358,8 @@ function CreateRecordDialog({ page, initialProperty, saving, error, onClose, onS
       return
     }
     if (isPayment) {
-      const { leaseId, ...payment } = values
-      onSubmit({ ...payment, leaseId, amount: Number(values.amount) })
+      const { leaseId, period, ...payment } = values
+      onSubmit({ ...payment, ...(period ? { period } : {}), leaseId, amount: Number(values.amount) })
       return
     }
     if (isMaintenance) {
@@ -1441,11 +1432,24 @@ function CreateRecordDialog({ page, initialProperty, saving, error, onClose, onS
           </>}
         </>}
         {isPayment && <>
-          {optionsLoading ? <div className="form-loading"><span className="spinner" /> Loading active leases…</div> : options.length === 0 ? <div className="form-hint">No active leases are available for payment recording.</div> : <label>Lease<select required value={values.leaseId} onChange={(event) => {
+          {optionsLoading ? <div className="form-loading"><span className="spinner" /> Loading leases…</div> : options.length === 0 ? <div className="form-hint">No draft or active leases are available for payment recording.</div> : <label>Lease<select required value={values.leaseId} onChange={(event) => {
             const lease = options.find((option) => (option._id || option.id) === event.target.value)
-            setValues((current) => ({ ...current, leaseId: event.target.value, amount: lease?.monthlyRent ? String(lease.monthlyRent) : current.amount }))
+            setValues((current) => ({
+              ...current,
+              leaseId: event.target.value,
+              amount: String(lease?.firstPaymentIsDeposit ? lease.securityDeposit : lease?.monthlyRent ?? current.amount),
+              period: lease?.firstPaymentIsDeposit ? '' : current.period
+            }))
           }}><option value="">Select a lease</option>{options.map((lease) => <option key={lease._id || lease.id} value={lease._id || lease.id}>{selectedLabel(lease)}</option>)}</select></label>}
-          <div className="form-row"><label>Amount (TTD)<input required type="number" min="0.01" step="0.01" value={values.amount} onChange={setField('amount')} /></label><label>Period<input required type="month" value={values.period} onChange={setField('period')} /></label></div>
+          {selectedOption && <div className="form-hint">
+            {selectedOption.firstPaymentIsDeposit
+              ? `This will be recorded as the property's first security deposit (${money(selectedOption.securityDeposit)}).`
+              : 'A security deposit has already been recorded for this property. This payment will be recorded as rent.'}
+          </div>}
+          <div className="form-row">
+            <label>Amount (TTD)<input required type="number" min="0.01" step="0.01" value={values.amount} onChange={setField('amount')} /></label>
+            {!selectedOption?.firstPaymentIsDeposit && <label>Rent period<input required type="month" value={values.period} onChange={setField('period')} /></label>}
+          </div>
           <div className="form-row"><label>Payment date<input required type="date" value={values.paymentDate} onChange={setField('paymentDate')} /></label><label>Method<select required value={values.method} onChange={setField('method')}><option value="cash">Cash</option><option value="bankTransfer">Bank transfer</option><option value="cheque">Cheque</option></select></label></div>
           <label>Reference <span className="field-note">(optional)</span><input maxLength="100" value={values.reference} onChange={setField('reference')} placeholder="Receipt or transfer reference" /></label>
         </>}
@@ -2051,7 +2055,7 @@ function PaymentHistory({ items, loading }) {
     const isPaid = status.toLowerCase() === 'paid' || status.toLowerCase() === 'recorded'
     return <div className="payment-row" key={payment._id || payment.period}>
       <div className="tenant-avatar lavender">{initials(tenantName || 'Rent')}</div>
-      <div className="payment-person"><strong>{tenantName || `Rent for ${payment.period || 'period'}`}</strong><span>{payment.period || formatDate(payment.paymentDate)}</span></div>
+      <div className="payment-person"><strong>{payment.type === 'security_deposit' ? `${tenantName || 'Tenant'} · Security deposit` : tenantName || `Rent for ${payment.period || 'period'}`}</strong><span>{payment.type === 'security_deposit' ? 'Security deposit' : payment.period || formatDate(payment.paymentDate)}</span></div>
       <span className="payment-date">{formatDate(payment.paymentDate)}</span>
       <strong className="payment-amount">{money(payment.amount)}</strong>
       <span className={`payment-status ${isPaid ? 'paid' : 'pending'}`}>{isPaid ? <Check size={13} /> : <Clock3 size={13} />}{titleCase(status)}</span>

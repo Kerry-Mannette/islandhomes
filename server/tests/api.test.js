@@ -623,8 +623,10 @@ test('lease payment route records a payment at the documented endpoint', async (
     userFindById: User.findById,
     userUpdateOne: User.updateOne,
     leaseFindById: Lease.findById,
+    leaseDistinct: Lease.distinct,
     unitFindById: Unit.findById,
     propertyFindById: Property.findById,
+    paymentFindOne: Payment.findOne,
     paymentCreate: Payment.create
   };
   const userId = new mongoose.Types.ObjectId();
@@ -632,7 +634,7 @@ test('lease payment route records a payment at the documented endpoint', async (
   const tenantId = new mongoose.Types.ObjectId();
   const unitId = new mongoose.Types.ObjectId();
   const propertyId = new mongoose.Types.ObjectId();
-  let recordedPayment;
+  const recordedPayments = [];
   let createdNotification;
   let savedLease = false;
   User.findById = () => ({
@@ -640,17 +642,26 @@ test('lease payment route records a payment at the documented endpoint', async (
   });
   const lease = {
     _id: leaseId,
-    status: 'active',
+    status: 'draft',
     unitId,
     tenantId,
+    startDate: new Date('2026-12-31T00:00:00.000Z'),
+    endDate: new Date('2027-12-30T00:00:00.000Z'),
+    securityDeposit: 7200,
     async save() { savedLease = true; return this; }
   };
   Lease.findById = async () => lease;
+  Lease.distinct = async () => [leaseId];
   Unit.findById = async () => ({ propertyId });
   Property.findById = async () => ({ _id: propertyId, managerId: userId, isActive: true });
-  Payment.create = async (payment) => {
-    recordedPayment = { _id: new mongoose.Types.ObjectId(), ...payment };
-    return recordedPayment;
+  Payment.findOne = () => ({
+    sort() { return this; },
+    then(resolve, reject) { return Promise.resolve(recordedPayments[0] ?? null).then(resolve, reject); }
+  });
+  Payment.create = async ([payment]) => {
+    const recordedPayment = { _id: new mongoose.Types.ObjectId(), ...payment };
+    recordedPayments.push(recordedPayment);
+    return [recordedPayment];
   };
   User.updateOne = async (filter, update) => {
     createdNotification = update.$push.notifications.$each[0];
@@ -666,62 +677,76 @@ test('lease payment route records a payment at the documented endpoint', async (
       .send({
         amount: 7200,
         paymentDate: '2026-12-12T00:00:00.000Z',
-        period: '2026-12',
         method: 'cash',
         reference: 'RCPT-123'
       });
     assert.equal(response.status, 201);
     assert.equal(response.body.payment.amount, 7200);
     assert.equal(response.body.securityDepositRecorded, true);
-    assert.equal(String(recordedPayment.leaseId), String(leaseId));
-    assert.equal(String(recordedPayment.tenantId), String(tenantId));
-    assert.equal(String(recordedPayment.recordedBy), String(userId));
-    assert.equal(recordedPayment.status, 'recorded');
-    assert.equal(recordedPayment.currency, 'TTD');
-    assert.equal(recordedPayment.reference, 'RCPT-123');
+    const depositPayment = recordedPayments[0];
+    assert.equal(depositPayment.type, 'security_deposit');
+    assert.equal(String(depositPayment.propertyId), String(propertyId));
+    assert.equal(depositPayment.period, '2027-01');
+    assert.equal(String(depositPayment.leaseId), String(leaseId));
+    assert.equal(String(depositPayment.tenantId), String(tenantId));
+    assert.equal(String(depositPayment.recordedBy), String(userId));
+    assert.equal(depositPayment.status, 'recorded');
+    assert.equal(depositPayment.currency, 'TTD');
+    assert.equal(depositPayment.reference, 'RCPT-123');
     assert.ok(lease.securityDepositPaidAt);
     assert.equal(String(lease.securityDepositRecordedBy), String(userId));
     assert.equal(savedLease, true);
     assert.equal(createdNotification.type, 'payment_recorded');
     assert.equal(createdNotification.destination, 'payments');
-    assert.equal(String(createdNotification.resourceId), String(recordedPayment._id));
+    assert.equal(String(createdNotification.resourceId), String(depositPayment._id));
+
+    lease.status = 'active';
+    const rentResponse = await request(app)
+      .post(`/api/v1/leases/${leaseId}/payments`)
+      .set('Authorization', `Bearer ${token}`)
+      .send({
+        amount: 7200,
+        paymentDate: '2027-02-01T00:00:00.000Z',
+        period: '2027-02',
+        method: 'cash'
+      });
+    assert.equal(rentResponse.status, 201);
+    assert.equal(rentResponse.body.securityDepositRecorded, false);
+    assert.equal(recordedPayments[1].type, 'rent');
+    assert.equal(recordedPayments[1].period, '2027-02');
+    assert.equal(String(recordedPayments[1].propertyId), String(propertyId));
   } finally {
     User.findById = originals.userFindById;
     User.updateOne = originals.userUpdateOne;
     Lease.findById = originals.leaseFindById;
+    Lease.distinct = originals.leaseDistinct;
     Unit.findById = originals.unitFindById;
     Property.findById = originals.propertyFindById;
+    Payment.findOne = originals.paymentFindOne;
     Payment.create = originals.paymentCreate;
   }
 });
 
-test('lease list marks existing recorded payments as security deposits paid', async () => {
+test('lease list identifies a property whose first payment is already recorded', async () => {
   const managerId = new mongoose.Types.ObjectId();
   const leaseId = new mongoose.Types.ObjectId();
   const tenantId = new mongoose.Types.ObjectId();
   const unitId = new mongoose.Types.ObjectId();
+  const propertyId = new mongoose.Types.ObjectId();
   const paymentDate = new Date('2026-12-12T00:00:00.000Z');
-  let savedLease = false;
-  let observedPaymentFilter;
   const lease = {
     _id: leaseId,
     status: 'active',
     unitId,
     tenantId,
-    async save() { savedLease = true; return this; }
+    propertyId: { _id: propertyId, name: 'Palm Court' },
+    set(key, value) { this[key] = value; }
   };
-  const paymentQuery = {
+  const query = (value) => ({
     select() { return this; },
     sort() { return this; },
-    then(resolve, reject) {
-      return Promise.resolve([{
-        leaseId,
-        paymentDate,
-        createdAt: paymentDate,
-        recordedBy: managerId
-      }]).then(resolve, reject);
-    }
-  };
+    then(resolve, reject) { return Promise.resolve(value).then(resolve, reject); }
+  });
   const originals = [
     [User, 'findById', User.findById],
     [Lease, 'find', Lease.find],
@@ -729,17 +754,24 @@ test('lease list marks existing recorded payments as security deposits paid', as
     [Payment, 'find', Payment.find]
   ];
   User.findById = () => ({ select: async () => ({ _id: managerId, role: 'landlord', isActive: true }) });
-  Lease.find = () => ({
+  Lease.find = (filter) => {
+    if (filter.propertyId) return query([{ _id: leaseId, propertyId }]);
+    return {
     populate() { return this; },
     sort() { return this; },
     skip() { return this; },
     limit: async () => [lease]
-  });
-  Lease.countDocuments = async () => 1;
-  Payment.find = (filter) => {
-    observedPaymentFilter = filter;
-    return paymentQuery;
+    };
   };
+  Lease.countDocuments = async () => 1;
+  Payment.find = () => query([{
+    leaseId,
+    propertyId,
+    type: 'security_deposit',
+    paymentDate,
+    createdAt: paymentDate,
+    recordedBy: managerId
+  }]);
 
   try {
     const token = jwt.sign({ sub: String(managerId) }, process.env.JWT_SECRET);
@@ -747,52 +779,8 @@ test('lease list marks existing recorded payments as security deposits paid', as
       .get('/api/v1/leases')
       .set('Authorization', `Bearer ${token}`);
     assert.equal(response.status, 200);
-    assert.deepEqual(observedPaymentFilter, {
-      leaseId: { $in: [leaseId] },
-      status: 'recorded'
-    });
-    assert.equal(new Date(response.body.data[0].securityDepositPaidAt).toISOString(), paymentDate.toISOString());
-    assert.equal(String(response.body.data[0].securityDepositRecordedBy), String(managerId));
-    assert.equal(savedLease, true);
-  } finally {
-    for (const [model, key, original] of originals) model[key] = original;
-  }
-});
-
-test('manager can record a lease security deposit and reserve its unit', async () => {
-  const managerId = new mongoose.Types.ObjectId();
-  const leaseId = new mongoose.Types.ObjectId();
-  const tenantId = new mongoose.Types.ObjectId();
-  const unitId = new mongoose.Types.ObjectId();
-  const propertyId = new mongoose.Types.ObjectId();
-  const lease = {
-    _id: leaseId,
-    status: 'draft',
-    unitId,
-    tenantId,
-    securityDeposit: 3900,
-    async save() { return this; }
-  };
-  const originals = [
-    [User, 'findById', User.findById],
-    [Lease, 'findById', Lease.findById],
-    [Unit, 'findById', Unit.findById],
-    [Property, 'findById', Property.findById]
-  ];
-  User.findById = () => ({ select: async () => ({ _id: managerId, role: 'landlord', isActive: true }) });
-  Lease.findById = async () => lease;
-  Unit.findById = async () => ({ propertyId });
-  Property.findById = async () => ({ _id: propertyId, managerId, isActive: true });
-
-  try {
-    const token = jwt.sign({ sub: String(managerId) }, process.env.JWT_SECRET);
-    const response = await request(app)
-      .patch(`/api/v1/leases/${leaseId}/security-deposit`)
-      .set('Authorization', `Bearer ${token}`)
-      .send({});
-    assert.equal(response.status, 200);
-    assert.ok(response.body.lease.securityDepositPaidAt);
-    assert.equal(String(response.body.lease.securityDepositRecordedBy), String(managerId));
+    assert.equal(response.body.data[0].firstPaymentIsDeposit, false);
+    assert.ok(response.body.data[0].securityDepositPaidAt);
   } finally {
     for (const [model, key, original] of originals) model[key] = original;
   }

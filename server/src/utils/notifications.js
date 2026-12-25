@@ -51,7 +51,7 @@ export async function checkOverdueRentNotifications(now = new Date()) {
 
   const leaseIds = leases.map((lease) => lease._id);
   const paymentTotals = await Payment.aggregate([
-    { $match: { leaseId: { $in: leaseIds }, status: 'recorded' } },
+    { $match: { leaseId: { $in: leaseIds }, status: 'recorded', type: { $ne: 'security_deposit' } } },
     { $group: { _id: { leaseId: '$leaseId', period: '$period' }, paid: { $sum: '$amount' } } }
   ]);
   const paidByLease = new Map();

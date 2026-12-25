@@ -31,7 +31,7 @@ const escapeRegex = (value) => String(value).replace(/[.*+?^${}()|[\]\\]/g, '\\$
 export const paymentRecordSchema = z.object({
   amount: positiveTtdAmount,
   paymentDate: z.coerce.date(),
-  period: periodSchema,
+  period: periodSchema.optional(),
   method: z.enum(['cash', 'bankTransfer', 'cheque']),
   reference: z.string().trim().max(100).optional(),
   notes: z.string().trim().max(1000).optional()
@@ -94,6 +94,42 @@ router.get('/', validate(z.object({
       ] }).sort({ paymentDate: -1 }).skip(skip).limit(limit),
     Payment.countDocuments(filter)
   ]);
+  const propertyIds = [...new Set(payments
+    .map((payment) => payment.propertyId || payment.leaseId?.propertyId?._id || payment.leaseId?.propertyId)
+    .filter(Boolean)
+    .map(String))];
+  if (propertyIds.length) {
+    const propertyLeases = await Lease.find({ propertyId: { $in: propertyIds } }).select('_id propertyId');
+    const propertyByLeaseId = new Map(propertyLeases.map((lease) => [
+      String(lease._id),
+      String(lease.propertyId?._id || lease.propertyId)
+    ]));
+    const history = await Payment.find({
+      $or: [
+        { propertyId: { $in: propertyIds } },
+        { leaseId: { $in: propertyLeases.map((lease) => lease._id) } }
+      ],
+      status: 'recorded'
+    }).select('_id leaseId propertyId type').sort({ createdAt: 1, _id: 1 });
+    const firstPaymentByProperty = new Map();
+    for (const entry of history) {
+      const propertyId = String(entry.propertyId || propertyByLeaseId.get(String(entry.leaseId)) || '');
+      if (propertyId && !firstPaymentByProperty.has(propertyId)) {
+        firstPaymentByProperty.set(propertyId, String(entry._id));
+      }
+      if (propertyId && entry.type === 'security_deposit') {
+        firstPaymentByProperty.set(propertyId, String(entry._id));
+      }
+    }
+    for (const payment of payments) {
+      if (payment.propertyId) continue;
+      const propertyId = String(payment.leaseId?.propertyId?._id || payment.leaseId?.propertyId || '');
+      if (!propertyId) continue;
+      if (firstPaymentByProperty.get(propertyId) === String(payment._id)) {
+        payment.set('type', 'security_deposit');
+      }
+    }
+  }
   res.json({ data: payments, pagination: pageInfo(page, limit, total) });
 }));
 
@@ -108,8 +144,37 @@ router.post('/:id/void', authorize('landlord', 'admin'), validate(z.object({
   const { property } = await getUnitWithProperty(lease.unitId);
   if (!canManageProperty(property, req.user)) throw new ApiError(403, 'You do not manage this property');
   if (payment.status === 'void') throw new ApiError(409, 'Payment is already void');
+  const voidedSecurityDeposit = payment.type === 'security_deposit';
   applyPaymentVoid(payment, req.body.reason, req.user._id);
   await payment.save();
+  if (voidedSecurityDeposit) {
+    lease.securityDepositPaidAt = undefined;
+    lease.securityDepositRecordedBy = undefined;
+    await lease.save();
+
+    const propertyLeaseIds = await Lease.distinct('_id', { propertyId: property._id });
+    const replacementDeposit = await Payment.findOne({
+      $or: [
+        { propertyId: property._id },
+        { leaseId: { $in: propertyLeaseIds } }
+      ],
+      status: 'recorded',
+      _id: { $ne: payment._id }
+    }).sort({ createdAt: 1, _id: 1 });
+    if (replacementDeposit) {
+      replacementDeposit.type = 'security_deposit';
+      replacementDeposit.propertyId = property._id;
+      await replacementDeposit.save();
+      const depositLease = String(replacementDeposit.leaseId) === String(lease._id)
+        ? lease
+        : await Lease.findById(replacementDeposit.leaseId);
+      if (depositLease) {
+        depositLease.securityDepositPaidAt = replacementDeposit.paymentDate;
+        depositLease.securityDepositRecordedBy = replacementDeposit.recordedBy;
+        await depositLease.save();
+      }
+    }
+  }
   res.json({ payment });
 }));
 

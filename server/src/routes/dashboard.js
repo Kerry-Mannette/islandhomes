@@ -61,7 +61,7 @@ router.get('/', asyncHandler(async (req, res) => {
         .populate('unitId', 'unitNumber bedrooms bathrooms');
     const [paymentTotals, paymentHistory, maintenanceHistory, pendingApplications, openMaintenanceRequests] = await Promise.all([
       Payment.aggregate([
-        { $match: { tenantId: req.user._id, leaseId: currentLease?._id, status: 'recorded' } },
+        { $match: { tenantId: req.user._id, leaseId: currentLease?._id, status: 'recorded', type: { $ne: 'security_deposit' } } },
         { $group: { _id: '$period', paid: { $sum: '$amount' } } }
       ]),
       Payment.find({ tenantId: req.user._id })
@@ -138,7 +138,7 @@ router.get('/', asyncHandler(async (req, res) => {
       status: { $in: ['open', 'assigned', 'in_progress'] }
     }),
     Payment.aggregate([
-      { $match: { leaseId: { $in: leaseIds }, period, status: 'recorded' } },
+      { $match: { leaseId: { $in: leaseIds }, period, status: 'recorded', type: { $ne: 'security_deposit' } } },
       { $group: { _id: null, rentCollected: { $sum: '$amount' } } }
     ]),
     Lease.aggregate([
@@ -155,7 +155,8 @@ router.get('/', asyncHandler(async (req, res) => {
           { $match: { $expr: { $and: [
             { $eq: ['$leaseId', '$$leaseId'] },
             { $eq: ['$period', period] },
-            { $eq: ['$status', 'recorded'] }
+            { $eq: ['$status', 'recorded'] },
+            { $ne: ['$type', 'security_deposit'] }
           ] } } },
           { $group: { _id: null, paid: { $sum: '$amount' } } }
         ],
@@ -175,7 +176,7 @@ router.get('/', asyncHandler(async (req, res) => {
       endDate: { $gt: now }
     }).select('_id startDate endDate monthlyRent'),
     Payment.aggregate([
-      { $match: { leaseId: { $in: leaseIds }, status: 'recorded' } },
+      { $match: { leaseId: { $in: leaseIds }, status: 'recorded', type: { $ne: 'security_deposit' } } },
       { $group: {
         _id: { leaseId: '$leaseId', period: '$period' },
         paid: { $sum: '$amount' }

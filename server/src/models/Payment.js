@@ -10,7 +10,9 @@ const paymentHistorySchema = new mongoose.Schema({
 
 const paymentSchema = new mongoose.Schema({
   leaseId: { type: mongoose.Schema.Types.ObjectId, ref: 'Lease', required: true, index: true },
+  propertyId: { type: mongoose.Schema.Types.ObjectId, ref: 'Property', index: true },
   tenantId: { type: mongoose.Schema.Types.ObjectId, ref: 'User', required: true, index: true },
+  type: { type: String, enum: ['security_deposit', 'rent'], default: 'rent', required: true },
   referenceId: { type: String, required: true, immutable: true, maxlength: 31 },
   reference: { type: String, trim: true, maxlength: 100 },
   amount: { type: Number, required: true, validate: isPositiveTtdAmount },
@@ -30,5 +32,10 @@ const paymentSchema = new mongoose.Schema({
 paymentSchema.pre('validate', function () {
   if (!this.referenceId) this.referenceId = `IH-PAY-${this._id.toString().toUpperCase()}`;
 });
+
+paymentSchema.index(
+  { propertyId: 1, type: 1 },
+  { unique: true, partialFilterExpression: { type: 'security_deposit', status: 'recorded' } }
+);
 
 export const Payment = mongoose.model('Payment', paymentSchema);

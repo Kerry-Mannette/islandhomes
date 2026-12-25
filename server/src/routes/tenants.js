@@ -69,7 +69,8 @@ router.get('/', validate(z.object({
     ? await Payment.aggregate([
       { $match: {
         leaseId: { $in: activeLeases.map((lease) => lease._id) },
-        status: 'recorded'
+        status: 'recorded',
+        type: { $ne: 'security_deposit' }
       } },
       { $group: { _id: { leaseId: '$leaseId', period: '$period' }, paid: { $sum: '$amount' } } }
     ])

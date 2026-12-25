@@ -27,7 +27,7 @@ All routes are prefixed with `/api/v1`; the previous unversioned `/api` prefix i
 | Public search/details | `GET /listings?region=&city=&type=&minBedrooms=&minRent=&maxRent=&search=&page=&limit=`, `GET /listings/:unitId` |
 | Properties/units | `GET/POST /properties`, `GET/PATCH/DELETE /properties/:id`; `GET/POST /properties/:propertyId/units`; `PATCH /units/:id` |
 | Applications | `GET/POST /applications`, `PATCH /applications/:id/status`, `POST /applications/:id/withdraw` |
-| Leases | `GET/POST /leases`, `GET /leases/:id`, `PATCH /leases/:id/status`, `PATCH /leases/:id/security-deposit` |
+| Leases | `GET/POST /leases`, `GET /leases/:id`, `PATCH /leases/:id/status` |
 | Payments | `GET /payments`, `POST /leases/:leaseId/payments`, `PATCH /payments/:id/paid`, `POST /payments/:id/void` |
 | Maintenance | `GET/POST /maintenance`, `PATCH /maintenance/:id/status` |
 | Dashboard/users | `GET /dashboard`; admin-only `GET/POST/PATCH /users`; `DELETE /users/:id` deletes tenants and linked records, or transfers a manager's properties and history to an active replacement manager before deleting the account |
@@ -38,7 +38,7 @@ Roles are `tenant`, `landlord`, and `admin`. New registrations are always tenant
 
 Rent is due on the first of each month. A lease starting after the first begins monthly rent the following month. The tenant dashboard shows the earliest unpaid rent period or next upcoming period; an unpaid amount is overdue after the due date has passed. The API checks overdue rent hourly and sends the responsible property manager an in-app notification once per unpaid month.
 
-When a manager records a lease security deposit as paid, the leased unit is reserved and removed from public listings and tenant favorites. The first payment recorded for an active lease also marks its security deposit as paid; existing recorded payments are recognized when leases are loaded. The property itself and its other available units remain visible.
+All tenant payments are recorded from the Payments section. The first recorded payment for a property is classified as its security deposit and reserves the associated unit; later payments at that property are classified as rent and require a rent period. Draft leases can receive the property's initial deposit, but monthly rent can only be recorded for active leases. Rent dashboards and overdue calculations exclude security deposits. Payments retain their property and payment type for reporting.
 
 Administrators can permanently delete tenant accounts. This removes the tenant's applications, leases, payments, maintenance requests, favorites, and related notifications, and updates units released by deleted active leases. To delete a property manager, send an active `replacementManagerId`; properties and manager references in leases, applications, payments, and maintenance history transfer to that manager in the same transaction. Administrator accounts cannot be deleted through this endpoint.
 

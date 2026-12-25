@@ -89,6 +89,7 @@ router.get('/', asyncHandler(async (req, res) => {
         lease.set('securityDepositPaidAt', firstPayment.paymentDate, { strict: false });
         lease.set('securityDepositRecordedBy', firstPayment.recordedBy, { strict: false });
       }
+      
     }
   }
   res.json({ data: leases, pagination: pageInfo(page, limit, total) });

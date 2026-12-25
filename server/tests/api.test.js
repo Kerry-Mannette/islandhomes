@@ -635,6 +635,13 @@ test('lease payment route records a payment at the documented endpoint', async (
   const unitId = new mongoose.Types.ObjectId();
   const propertyId = new mongoose.Types.ObjectId();
   const recordedPayments = [];
+  const otherLeasePayment = {
+    _id: new mongoose.Types.ObjectId(),
+    leaseId: new mongoose.Types.ObjectId(),
+    propertyId,
+    status: 'recorded',
+    type: 'security_deposit'
+  };
   let createdNotification;
   let savedLease = false;
   User.findById = () => ({
@@ -654,10 +661,15 @@ test('lease payment route records a payment at the documented endpoint', async (
   Lease.distinct = async () => [leaseId];
   Unit.findById = async () => ({ propertyId });
   Property.findById = async () => ({ _id: propertyId, managerId: userId, isActive: true });
-  Payment.findOne = () => ({
+  Payment.findOne = (filter) => {
+    assert.equal(String(filter.leaseId), String(leaseId));
+    return ({
     sort() { return this; },
-    then(resolve, reject) { return Promise.resolve(recordedPayments[0] ?? null).then(resolve, reject); }
-  });
+    then(resolve, reject) {
+      return Promise.resolve(recordedPayments[0] ?? (otherLeasePayment.leaseId.equals(filter.leaseId) ? otherLeasePayment : null)).then(resolve, reject);
+    }
+    });
+  };
   Payment.create = async ([payment]) => {
     const recordedPayment = { _id: new mongoose.Types.ObjectId(), ...payment };
     recordedPayments.push(recordedPayment);
@@ -677,6 +689,7 @@ test('lease payment route records a payment at the documented endpoint', async (
       .send({
         amount: 7200,
         paymentDate: '2026-12-12T00:00:00.000Z',
+        period: '2026-12',
         method: 'cash',
         reference: 'RCPT-123'
       });
@@ -686,7 +699,7 @@ test('lease payment route records a payment at the documented endpoint', async (
     const depositPayment = recordedPayments[0];
     assert.equal(depositPayment.type, 'security_deposit');
     assert.equal(String(depositPayment.propertyId), String(propertyId));
-    assert.equal(depositPayment.period, '2027-01');
+    assert.equal(depositPayment.period, '2026-12');
     assert.equal(String(depositPayment.leaseId), String(leaseId));
     assert.equal(String(depositPayment.tenantId), String(tenantId));
     assert.equal(String(depositPayment.recordedBy), String(userId));
@@ -727,7 +740,7 @@ test('lease payment route records a payment at the documented endpoint', async (
   }
 });
 
-test('lease list identifies a property whose first payment is already recorded', async () => {
+test('lease list identifies when the lease already has its first payment', async () => {
   const managerId = new mongoose.Types.ObjectId();
   const leaseId = new mongoose.Types.ObjectId();
   const tenantId = new mongoose.Types.ObjectId();

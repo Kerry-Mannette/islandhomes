@@ -68,36 +68,26 @@ router.get('/', asyncHandler(async (req, res) => {
     Lease.find(filter).populate('tenantId', 'name email').populate('landlordId', 'name email').populate('propertyId', 'name address').populate('unitId', 'unitNumber').sort({ createdAt: -1 }).skip(skip).limit(limit),
     Lease.countDocuments(filter)
   ]);
-  const propertyIds = [...new Set(leases.map((lease) => String(lease.propertyId?._id || lease.propertyId)).filter(Boolean))];
-  if (propertyIds.length) {
-    const allPropertyLeases = await Lease.find({ propertyId: { $in: propertyIds } }).select('_id propertyId');
-    const propertyByLeaseId = new Map(allPropertyLeases.map((lease) => [
-      String(lease._id),
-      String(lease.propertyId?._id || lease.propertyId)
-    ]));
-    const propertyPayments = await Payment.find({
-      $or: [
-        { propertyId: { $in: propertyIds } },
-        { leaseId: { $in: allPropertyLeases.map((lease) => lease._id) } }
-      ],
+  const leaseIds = leases.map((lease) => lease._id);
+  if (leaseIds.length) {
+    const leasePayments = await Payment.find({
+      leaseId: { $in: leaseIds },
       status: 'recorded'
-    }).select('leaseId propertyId type').sort({ createdAt: 1, _id: 1 });
-    const propertiesWithPayments = new Set();
-    const depositLeaseByProperty = new Map();
-    for (const payment of propertyPayments) {
-      const propertyId = String(payment.propertyId || propertyByLeaseId.get(String(payment.leaseId)) || '');
-      if (!propertyId) continue;
-      propertiesWithPayments.add(propertyId);
-      if (payment.type === 'security_deposit' || !depositLeaseByProperty.has(propertyId)) {
-        depositLeaseByProperty.set(propertyId, String(payment.leaseId));
-      }
+    }).select('leaseId paymentDate recordedBy').sort({ createdAt: 1, _id: 1 });
+    const firstPaymentByLease = new Map();
+    for (const lease of leases) {
+      firstPaymentByLease.set(String(lease._id), null);
+    }
+    for (const payment of leasePayments) {
+      const leaseId = String(payment.leaseId);
+      if (!firstPaymentByLease.get(leaseId)) firstPaymentByLease.set(leaseId, payment);
     }
     for (const lease of leases) {
-      const propertyId = String(lease.propertyId?._id || lease.propertyId);
-      lease.set('firstPaymentIsDeposit', !propertiesWithPayments.has(propertyId), { strict: false });
-      const depositLeaseId = depositLeaseByProperty.get(propertyId);
-      if (depositLeaseId && String(lease._id) === depositLeaseId && !lease.securityDepositPaidAt) {
-        lease.set('securityDepositPaidAt', new Date(), { strict: false });
+      const firstPayment = firstPaymentByLease.get(String(lease._id));
+      lease.set('firstPaymentIsDeposit', !firstPayment, { strict: false });
+      if (firstPayment && !lease.securityDepositPaidAt) {
+        lease.set('securityDepositPaidAt', firstPayment.paymentDate, { strict: false });
+        lease.set('securityDepositRecordedBy', firstPayment.recordedBy, { strict: false });
       }
     }
   }
@@ -113,12 +103,8 @@ router.post('/:leaseId/payments', authorize('landlord', 'admin'), validate(z.obj
   if (!lease) throw new ApiError(404, 'Lease not found');
   const { property } = await getUnitWithProperty(lease.unitId);
   if (!canManageProperty(property, req.user)) throw new ApiError(403, 'You do not manage this property');
-  const propertyLeaseIds = await Lease.distinct('_id', { propertyId: property._id });
   const priorPayment = await Payment.findOne({
-    $or: [
-      { propertyId: property._id },
-      { leaseId: { $in: propertyLeaseIds } }
-    ],
+    leaseId: lease._id,
     status: 'recorded'
   }).sort({ createdAt: 1, _id: 1 });
   const paymentType = priorPayment ? 'rent' : 'security_deposit';
@@ -132,7 +118,7 @@ router.post('/:leaseId/payments', authorize('landlord', 'admin'), validate(z.obj
     throw new ApiError(400, 'A rent period is required for monthly rent payments');
   }
   const period = paymentType === 'security_deposit'
-    ? getRentPeriods(lease)[0]?.period || new Date(lease.startDate).toISOString().slice(0, 7)
+    ? req.body.period || getRentPeriods(lease)[0]?.period || new Date(lease.startDate).toISOString().slice(0, 7)
     : req.body.period;
   let payment;
   try {
@@ -150,11 +136,11 @@ router.post('/:leaseId/payments', authorize('landlord', 'admin'), validate(z.obj
     }]);
   } catch (error) {
     const depositAlreadyRecorded = error.code === 11000
-      && error.keyPattern?.propertyId
+      && error.keyPattern?.leaseId
       && error.keyPattern?.type;
     if (paymentType !== 'security_deposit' || !depositAlreadyRecorded) throw error;
     if (lease.status !== 'active' || !req.body.period) {
-      throw new ApiError(409, 'The property security deposit was just recorded. Refresh and record this as a rent payment with its period.');
+      throw new ApiError(409, 'This lease security deposit was just recorded. Refresh and record this as a rent payment with its period.');
     }
     [payment] = await Payment.create([{
       ...req.body,

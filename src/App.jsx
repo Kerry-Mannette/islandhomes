@@ -1035,7 +1035,7 @@ function ResourceCells({ page, item }) {
   const positiveStatus = ['active', 'upcoming', 'vacant', 'resolved', 'recorded', 'paid', 'managed'].includes(status.toLowerCase())
   const badge = <span className={`status-pill ${positiveStatus ? 'status-healthy' : 'status-attention'}`}><span />{titleCase(status)}</span>
   if (page === 'properties') return <><td><div className="property-cell"><div className="property-thumb palm" style={propertyImage ? { backgroundImage: `url("${propertyImage}")` } : undefined} /><strong>{name}</strong></div></td><td>{formatAddress(item.address) || item.region || '—'}</td><td>{item.unitCount ?? item.units?.length ?? '—'}</td><td>{badge}</td></>
-  if (page === 'payments') return <><td>{tenant?.name || 'Tenant'}</td><td>{property?.name || '—'}</td><td>{item.type === 'security_deposit' ? 'Security deposit' : 'Rent'}</td><td>{item.type === 'security_deposit' ? 'One-time' : item.period || '—'}</td><td>{formatDate(item.paymentDate || item.paidAt)}</td><td>{money(item.amount)}</td><td>{badge}</td></>
+  if (page === 'payments') return <><td>{tenant?.name || 'Tenant'}</td><td>{property?.name || '—'}</td><td>{item.type === 'security_deposit' ? 'Security deposit' : 'Rent'}</td><td>{item.period || '—'}</td><td>{formatDate(item.paymentDate || item.paidAt)}</td><td>{money(item.amount)}</td><td>{badge}</td></>
   if (page === 'applications') return <><td>{tenant?.name || name}</td><td>{unit.unitNumber || '—'}</td><td>{formatDate(item.createdAt)}</td><td>{badge}</td></>
   if (page === 'leases') return <><td>{tenant?.name || 'Tenant'}</td><td>{property?.name || unit.unitNumber || '—'}</td><td>{formatDate(item.startDate)} – {formatDate(item.endDate)}</td><td><span className={`status-pill ${item.securityDepositPaidAt ? 'status-healthy' : 'status-attention'}`}><span />{item.securityDepositPaidAt ? 'Paid' : 'Due'} · {money(item.securityDeposit)}</span></td><td>{badge}</td></>
   if (page === 'maintenance') return <><td><div className="maintenance-title"><strong>{name}</strong><span>{item.category || 'General repair'}</span></div></td><td>{property?.name || unit.unitNumber || '—'}</td><td><span className={`priority-text ${item.priority?.toLowerCase()}`}>{titleCase(item.priority || 'Normal')}</span></td><td>{formatDate(item.updatedAt || item.createdAt)}</td><td>{badge}</td></>
@@ -1443,12 +1443,12 @@ function CreateRecordDialog({ page, initialProperty, saving, error, onClose, onS
           }}><option value="">Select a lease</option>{options.map((lease) => <option key={lease._id || lease.id} value={lease._id || lease.id}>{selectedLabel(lease)}</option>)}</select></label>}
           {selectedOption && <div className="form-hint">
             {selectedOption.firstPaymentIsDeposit
-              ? `This will be recorded as the property's first security deposit (${money(selectedOption.securityDeposit)}).`
-              : 'A security deposit has already been recorded for this property. This payment will be recorded as rent.'}
+              ? `This will be recorded as this lease's security deposit (${money(selectedOption.securityDeposit)}).`
+              : 'This lease already has a security deposit. This payment will be recorded as rent.'}
           </div>}
           <div className="form-row">
             <label>Amount (TTD)<input required type="number" min="0.01" step="0.01" value={values.amount} onChange={setField('amount')} /></label>
-            {!selectedOption?.firstPaymentIsDeposit && <label>Rent period<input required type="month" value={values.period} onChange={setField('period')} /></label>}
+            <label>Month paid / rent period<input required type="month" value={values.period} onChange={setField('period')} /></label>
           </div>
           <div className="form-row"><label>Payment date<input required type="date" value={values.paymentDate} onChange={setField('paymentDate')} /></label><label>Method<select required value={values.method} onChange={setField('method')}><option value="cash">Cash</option><option value="bankTransfer">Bank transfer</option><option value="cheque">Cheque</option></select></label></div>
           <label>Reference <span className="field-note">(optional)</span><input maxLength="100" value={values.reference} onChange={setField('reference')} placeholder="Receipt or transfer reference" /></label>

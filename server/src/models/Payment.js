@@ -34,7 +34,7 @@ paymentSchema.pre('validate', function () {
 });
 
 paymentSchema.index(
-  { propertyId: 1, type: 1 },
+  { leaseId: 1, type: 1 },
   { unique: true, partialFilterExpression: { type: 'security_deposit', status: 'recorded' } }
 );
 

@@ -94,40 +94,48 @@ router.get('/', validate(z.object({
       ] }).sort({ paymentDate: -1 }).skip(skip).limit(limit),
     Payment.countDocuments(filter)
   ]);
-  const propertyIds = [...new Set(payments
-    .map((payment) => payment.propertyId || payment.leaseId?.propertyId?._id || payment.leaseId?.propertyId)
-    .filter(Boolean)
-    .map(String))];
-  if (propertyIds.length) {
-    const propertyLeases = await Lease.find({ propertyId: { $in: propertyIds } }).select('_id propertyId');
-    const propertyByLeaseId = new Map(propertyLeases.map((lease) => [
-      String(lease._id),
-      String(lease.propertyId?._id || lease.propertyId)
-    ]));
+  const leaseIds = [...new Set(payments.map((payment) => String(payment.leaseId?._id || payment.leaseId)).filter(Boolean))];
+  if (leaseIds.length) {
     const history = await Payment.find({
-      $or: [
-        { propertyId: { $in: propertyIds } },
-        { leaseId: { $in: propertyLeases.map((lease) => lease._id) } }
-      ],
+      leaseId: { $in: leaseIds },
       status: 'recorded'
-    }).select('_id leaseId propertyId type').sort({ createdAt: 1, _id: 1 });
-    const firstPaymentByProperty = new Map();
+    }).select('_id leaseId type propertyId paymentDate recordedBy').sort({ createdAt: 1, _id: 1 });
+    const firstPaymentByLease = new Map();
     for (const entry of history) {
-      const propertyId = String(entry.propertyId || propertyByLeaseId.get(String(entry.leaseId)) || '');
-      if (propertyId && !firstPaymentByProperty.has(propertyId)) {
-        firstPaymentByProperty.set(propertyId, String(entry._id));
+      const leaseId = String(entry.leaseId);
+      if (!firstPaymentByLease.has(leaseId)) firstPaymentByLease.set(leaseId, String(entry._id));
+    }
+    const propertyByLeaseId = new Map(payments.map((payment) => {
+      const lease = payment.leaseId;
+      return [
+        String(lease?._id || lease),
+        lease?.propertyId?._id || lease?.propertyId || payment.propertyId
+      ];
+    }));
+    for (const entry of history) {
+      const leaseId = String(entry.leaseId);
+      const type = firstPaymentByLease.get(leaseId) === String(entry._id) ? 'security_deposit' : 'rent';
+      const propertyId = propertyByLeaseId.get(leaseId);
+      const updates = {};
+      if (entry.type !== type) updates.type = type;
+      if (!entry.propertyId && propertyId) updates.propertyId = propertyId;
+      if (Object.keys(updates).length) {
+        await Payment.updateOne({ _id: entry._id }, { $set: updates });
       }
-      if (propertyId && entry.type === 'security_deposit') {
-        firstPaymentByProperty.set(propertyId, String(entry._id));
+      if (firstPaymentByLease.get(leaseId) === String(entry._id)) {
+        await Lease.updateOne({ _id: leaseId }, {
+          $set: {
+            securityDepositPaidAt: entry.paymentDate,
+            securityDepositRecordedBy: entry.recordedBy
+          }
+        });
       }
     }
     for (const payment of payments) {
-      if (payment.propertyId) continue;
-      const propertyId = String(payment.leaseId?.propertyId?._id || payment.leaseId?.propertyId || '');
-      if (!propertyId) continue;
-      if (firstPaymentByProperty.get(propertyId) === String(payment._id)) {
-        payment.set('type', 'security_deposit');
-      }
+      const leaseId = String(payment.leaseId?._id || payment.leaseId);
+      payment.set('type', firstPaymentByLease.get(leaseId) === String(payment._id) ? 'security_deposit' : 'rent');
+      const propertyId = propertyByLeaseId.get(leaseId);
+      if (!payment.propertyId && propertyId) payment.set('propertyId', propertyId);
     }
   }
   res.json({ data: payments, pagination: pageInfo(page, limit, total) });
@@ -152,12 +160,8 @@ router.post('/:id/void', authorize('landlord', 'admin'), validate(z.object({
     lease.securityDepositRecordedBy = undefined;
     await lease.save();
 
-    const propertyLeaseIds = await Lease.distinct('_id', { propertyId: property._id });
     const replacementDeposit = await Payment.findOne({
-      $or: [
-        { propertyId: property._id },
-        { leaseId: { $in: propertyLeaseIds } }
-      ],
+      leaseId: lease._id,
       status: 'recorded',
       _id: { $ne: payment._id }
     }).sort({ createdAt: 1, _id: 1 });
@@ -165,14 +169,9 @@ router.post('/:id/void', authorize('landlord', 'admin'), validate(z.object({
       replacementDeposit.type = 'security_deposit';
       replacementDeposit.propertyId = property._id;
       await replacementDeposit.save();
-      const depositLease = String(replacementDeposit.leaseId) === String(lease._id)
-        ? lease
-        : await Lease.findById(replacementDeposit.leaseId);
-      if (depositLease) {
-        depositLease.securityDepositPaidAt = replacementDeposit.paymentDate;
-        depositLease.securityDepositRecordedBy = replacementDeposit.recordedBy;
-        await depositLease.save();
-      }
+      lease.securityDepositPaidAt = replacementDeposit.paymentDate;
+      lease.securityDepositRecordedBy = replacementDeposit.recordedBy;
+      await lease.save();
     }
   }
   res.json({ payment });

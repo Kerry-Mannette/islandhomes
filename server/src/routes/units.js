@@ -1,3 +1,4 @@
+// Unit listing and mutation routes for properties managed by the signed-in role.
 import { Router } from 'express';
 import { z } from 'zod';
 import { Unit } from '../models/Unit.js';
@@ -80,3 +81,4 @@ router.delete('/units/:id', authenticate, authorize('landlord', 'admin'), valida
 }));
 
 export default router;
+// Unit listing and mutation routes for properties managed by the signed-in role.

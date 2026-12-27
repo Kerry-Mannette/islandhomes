@@ -1,3 +1,4 @@
+// Maintenance-request creation, role-scoped listing, assignment, and status transitions.
 import { Router } from 'express';
 import { z } from 'zod';
 import { MaintenanceRequest } from '../models/MaintenanceRequest.js';
@@ -188,3 +189,4 @@ router.patch('/:id/status', validate(z.object({
 }));
 
 export default router;
+// Maintenance-request creation, role-scoped listing, assignment, and status transitions.

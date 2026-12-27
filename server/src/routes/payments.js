@@ -1,3 +1,4 @@
+// Payment history, recording helpers, paid-state changes, and payment voiding.
 import { Router } from 'express';
 import { z } from 'zod';
 import { Payment } from '../models/Payment.js';
@@ -178,3 +179,4 @@ router.post('/:id/void', authorize('landlord', 'admin'), validate(z.object({
 }));
 
 export default router;
+// Payment history, recording helpers, paid-state changes, and payment voiding.

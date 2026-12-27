@@ -1,3 +1,4 @@
+// Authenticated tenant favorite-unit routes.
 import { Router } from 'express';
 import { z } from 'zod';
 import { Unit } from '../models/Unit.js';
@@ -63,3 +64,4 @@ router.delete('/:unitId', validate(z.object({
 }));
 
 export default router;
+// Authenticated tenant favorite-unit routes.

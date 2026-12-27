@@ -1,3 +1,4 @@
+// JWT/cookie authentication and role-based route authorization middleware.
 import jwt from 'jsonwebtoken';
 import { env } from '../config/env.js';
 import { User } from '../models/User.js';
@@ -27,3 +28,4 @@ export function authorize(...roles) {
     next();
   };
 }
+// JWT/cookie authentication and role-based route authorization middleware.

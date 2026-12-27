@@ -1,3 +1,4 @@
+// Role-specific dashboard metrics and recent activity for tenants and managers.
 import { Router } from 'express';
 import { Application } from '../models/Application.js';
 import { Lease } from '../models/Lease.js';
@@ -216,3 +217,4 @@ router.get('/', asyncHandler(async (req, res) => {
 }));
 
 export default router;
+// Role-specific dashboard metrics and recent activity for tenants and managers.

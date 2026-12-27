@@ -1,3 +1,4 @@
+// Parses pagination query values and creates consistent page metadata.
 import { z } from 'zod';
 
 const querySchema = z.object({
@@ -13,3 +14,4 @@ export function getPagination(query) {
 export function pageInfo(page, limit, total) {
   return { page, limit, total, pages: Math.ceil(total / limit) };
 }
+// Parses pagination query values and creates consistent page metadata.

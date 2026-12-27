@@ -1,3 +1,4 @@
+// Express application assembly: security middleware, routes, and HTTP error handlers.
 import express from 'express';
 import mongoose from 'mongoose';
 import helmet from 'helmet';

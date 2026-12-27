@@ -1,3 +1,4 @@
+// Mongoose rentable-unit model and property-specific unit constraints.
 import mongoose from 'mongoose';
 import { isPositiveTtdAmount } from '../utils/money.js';
 
@@ -18,3 +19,4 @@ const unitSchema = new mongoose.Schema({
 
 unitSchema.index({ propertyId: 1, unitNumber: 1 }, { unique: true });
 export const Unit = mongoose.model('Unit', unitSchema);
+// Mongoose rentable-unit model and property-specific unit constraints.

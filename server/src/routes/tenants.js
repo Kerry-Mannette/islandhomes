@@ -1,3 +1,4 @@
+// Tenant directory routes scoped to active leases and the current manager/admin.
 import { Router } from 'express';
 import { z } from 'zod';
 import { User } from '../models/User.js';
@@ -110,3 +111,4 @@ router.get('/', validate(z.object({
 }));
 
 export default router;
+// Tenant directory routes scoped to active leases and the current manager/admin.

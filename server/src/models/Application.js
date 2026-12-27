@@ -1,3 +1,4 @@
+// Mongoose rental-application model and pending application uniqueness constraints.
 import mongoose from 'mongoose';
 
 const applicationSchema = new mongoose.Schema({
@@ -15,3 +16,4 @@ applicationSchema.index(
   { unique: true, partialFilterExpression: { status: { $in: ['submitted', 'under_review'] } } }
 );
 export const Application = mongoose.model('Application', applicationSchema);
+// Mongoose rental-application model and pending application uniqueness constraints.

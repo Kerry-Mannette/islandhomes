@@ -1,3 +1,4 @@
+// Shared browser API client and Axios error/response helpers.
 import axios from 'axios'
 
 export const api = axios.create({
@@ -7,6 +8,7 @@ export const api = axios.create({
   timeout: 15000,
 })
 
+// Axios instance and helper for converting API errors into user-facing messages.
 export function getErrorMessage(error) {
   const responseData = error?.response?.data
   const responseMessage = responseData?.message
@@ -21,3 +23,5 @@ export function getErrorMessage(error) {
     || (error?.code === 'ECONNABORTED' ? 'The request took too long' : '')
     || (error?.response ? 'Something went wrong. Please try again.' : 'Unable to reach the server')
 }
+// Shared browser API client and Axios error/response helpers.
+// Axios instance and helper for converting API errors into user-facing messages.

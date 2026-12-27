@@ -1,3 +1,4 @@
+// Mongoose property model with Trinidad and Tobago address and gallery fields.
 import mongoose from 'mongoose';
 
 const propertySchema = new mongoose.Schema({
@@ -29,3 +30,4 @@ const propertySchema = new mongoose.Schema({
 
 propertySchema.index({ 'address.region': 1, 'address.city': 1, type: 1 });
 export const Property = mongoose.model('Property', propertySchema);
+// Mongoose property model with Trinidad and Tobago address and gallery fields.

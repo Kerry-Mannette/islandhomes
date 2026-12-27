@@ -1,3 +1,4 @@
+// Current-user notification feed and mark-as-read operations.
 import { Router } from 'express';
 import { z } from 'zod';
 import { User } from '../models/User.js';
@@ -50,3 +51,4 @@ router.patch('/:id/read', validate(z.object({
 }));
 
 export default router;
+// Current-user notification feed and mark-as-read operations.

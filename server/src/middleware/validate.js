@@ -1,3 +1,4 @@
+// Express middleware that validates request bodies, parameters, and query values.
 export function validate(schema) {
   return (req, res, next) => {
     try {
@@ -11,3 +12,4 @@ export function validate(schema) {
     }
   };
 }
+// Express middleware that validates request bodies, parameters, and query values.

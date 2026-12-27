@@ -1,3 +1,4 @@
+// Zod and Mongoose validation rules for Trinidad and Tobago dollar amounts.
 import { z } from 'zod';
 
 export function isPositiveTtdAmount(value) {
@@ -7,3 +8,4 @@ export function isPositiveTtdAmount(value) {
 export const positiveTtdAmount = z.number().finite().refine(isPositiveTtdAmount, {
   message: 'Amount must be positive TTD with no more than two decimal places'
 });
+// Zod and Mongoose validation rules for Trinidad and Tobago dollar amounts.

@@ -1,3 +1,4 @@
+// Mongoose lease model connecting tenants, properties, units, and financial terms.
 import mongoose from 'mongoose';
 import { isPositiveTtdAmount } from '../utils/money.js';
 
@@ -26,3 +27,4 @@ leaseSchema.pre('validate', function validateLeaseDates() {
   if (this.endDate <= this.startDate) this.invalidate('endDate', 'endDate must be later than startDate');
 });
 export const Lease = mongoose.model('Lease', leaseSchema);
+// Mongoose lease model connecting tenants, properties, units, and financial terms.

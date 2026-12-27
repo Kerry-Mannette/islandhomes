@@ -1,3 +1,4 @@
+// Database seed script for core administrator and property-manager accounts.
 import bcrypt from 'bcryptjs';
 import dns from 'node:dns';
 import { connectDatabase } from '../config/database.js';
@@ -50,3 +51,4 @@ try {
   const mongoose = await import('mongoose');
   await mongoose.default.disconnect();
 }
+// Database seed script for core administrator and property-manager accounts.

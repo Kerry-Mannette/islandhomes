@@ -1,3 +1,4 @@
+// Account registration, login, logout, profile, password, and session-cookie authentication.
 import { Router } from 'express';
 import bcrypt from 'bcryptjs';
 import jwt from 'jsonwebtoken';
@@ -90,3 +91,4 @@ router.patch('/password', authenticate, validate(z.object({
 }));
 
 export default router;
+// Account registration, login, logout, profile, password, and session-cookie authentication.

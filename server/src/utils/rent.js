@@ -1,3 +1,4 @@
+// Rent-schedule calculations, UTC month periods, and unpaid-period helpers.
 export function getRentPeriods(lease) {
   const startDate = new Date(lease.startDate);
   const endDate = new Date(lease.endDate);
@@ -55,3 +56,4 @@ export function buildRentSchedule(lease, paidByPeriod, now = new Date()) {
 
   return { outstandingBalance, overdueBalance, overdueCount, nextRentDue };
 }
+// Rent-schedule calculations, UTC month periods, and unpaid-period helpers.

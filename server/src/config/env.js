@@ -1,3 +1,4 @@
+// Loads and validates environment variables used by the API.
 import dotenv from 'dotenv';
 import { z } from 'zod';
 
@@ -21,3 +22,4 @@ export const cookieSecure = env.COOKIE_SECURE
   : isProduction;
 export const cookieSameSite = env.COOKIE_SAME_SITE;
 export const allowedOrigins = env.CLIENT_ORIGIN.split(',').map((origin) => origin.trim()).filter(Boolean);
+// Loads and validates environment variables used by the API.

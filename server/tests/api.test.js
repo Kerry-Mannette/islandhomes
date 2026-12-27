@@ -1,3 +1,4 @@
+// Node/Supertest API regression suite for authentication, workflows, and access rules.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import request from 'supertest';
@@ -1973,3 +1974,4 @@ test('the application defines exactly the seven required collections', () => {
     ['applications', 'leases', 'maintenancerequests', 'payments', 'properties', 'units', 'users'].sort()
   );
 });
+// Node/Supertest API regression suite for authentication, workflows, and access rules.

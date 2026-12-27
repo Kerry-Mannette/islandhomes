@@ -1,3 +1,4 @@
+// Creates and maintains capped in-app notification records on user documents.
 import mongoose from 'mongoose';
 import { Lease } from '../models/Lease.js';
 import { Payment } from '../models/Payment.js';
@@ -100,3 +101,4 @@ export async function checkOverdueRentNotifications(now = new Date()) {
 
   return notificationsCreated;
 }
+// Creates and maintains capped in-app notification records on user documents.

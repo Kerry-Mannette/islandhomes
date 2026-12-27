@@ -1,3 +1,4 @@
+// Mongoose payment model for security deposits, rent, references, and void history.
 import mongoose from 'mongoose';
 import { isPositiveTtdAmount } from '../utils/money.js';
 
@@ -39,3 +40,4 @@ paymentSchema.index(
 );
 
 export const Payment = mongoose.model('Payment', paymentSchema);
+// Mongoose payment model for security deposits, rent, references, and void history.

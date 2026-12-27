@@ -1,3 +1,4 @@
+// HTTP security middleware: CORS, CSRF-origin checks, sanitization, and rate limits.
 import cors from 'cors';
 import mongoSanitize from 'express-mongo-sanitize';
 import rateLimit from 'express-rate-limit';
@@ -38,3 +39,4 @@ export function csrfProtection(req, res, next) {
 }
 
 export { mongoSanitize };
+// HTTP security middleware: CORS, CSRF-origin checks, sanitization, and rate limits.

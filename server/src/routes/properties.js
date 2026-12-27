@@ -1,3 +1,4 @@
+// Property portfolio CRUD routes and property-level management authorization.
 import { Router } from 'express';
 import { z } from 'zod';
 import { Property } from '../models/Property.js';
@@ -154,3 +155,4 @@ router.delete('/:id', authorize('landlord', 'admin'), validate(z.object({
 }));
 
 export default router;
+// Property portfolio CRUD routes and property-level management authorization.

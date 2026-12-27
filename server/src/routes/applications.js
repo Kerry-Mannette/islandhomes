@@ -1,3 +1,4 @@
+// Rental application submission, withdrawal, review, and status notifications.
 import { Router } from 'express';
 import { z } from 'zod';
 import { Application } from '../models/Application.js';
@@ -157,3 +158,4 @@ router.patch('/:id/status', authorize('landlord', 'admin'), validate(z.object({
 }));
 
 export default router;
+// Rental application submission, withdrawal, review, and status notifications.

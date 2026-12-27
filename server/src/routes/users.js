@@ -1,3 +1,4 @@
+// Administrator account management: listing, profile updates, and account deletion transfers.
 import { Router } from 'express';
 import bcrypt from 'bcryptjs';
 import mongoose from 'mongoose';
@@ -192,3 +193,4 @@ router.delete('/:id', validate(z.object({
 }));
 
 export default router;
+// Administrator account management: listing, profile updates, and account deletion transfers.

@@ -1,3 +1,4 @@
+// Production process entry point: opens MongoDB and starts the Express listener.
 import { env } from './config/env.js';
 import { connectDatabase } from './config/database.js';
 import { checkOverdueRentNotifications } from './utils/notifications.js';
@@ -19,3 +20,4 @@ try {
   console.error('Unable to start Island Homes API:', error.message);
   process.exitCode = 1;
 }
+// Production process entry point: opens MongoDB and starts the Express listener.

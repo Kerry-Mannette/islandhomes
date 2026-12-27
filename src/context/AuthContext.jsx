@@ -1,7 +1,9 @@
+// Authentication provider: loads the current user and provides login/logout helpers.
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { api } from '../services/api'
 import { AuthContext } from './context'
 
+// State and callbacks used to keep the authenticated browser session in React.
 export function AuthProvider({ children }) {
   const [user, setUser] = useState(null)
   const [loading, setLoading] = useState(true)
@@ -50,3 +52,5 @@ export function AuthProvider({ children }) {
   const value = useMemo(() => ({ user, loading, signIn, register, updateProfile, changePassword, signOut }), [user, loading, signIn, register, updateProfile, changePassword, signOut])
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>
 }
+// Authentication provider: loads the current user and provides login/logout helpers.
+// State and callbacks used to keep the authenticated browser session in React.

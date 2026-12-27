@@ -1,6 +1,8 @@
+// MongoDB/Mongoose connection setup and database startup migrations.
 import mongoose from 'mongoose';
 import { env } from './env.js';
 
+// Connect to MongoDB and migrate the security-deposit uniqueness index at startup.
 export async function connectDatabase() {
   mongoose.set('strictQuery', true);
   await mongoose.connect(env.MONGODB_URI, {

@@ -1,3 +1,4 @@
+// Public rental-listing search and listing-detail routes.
 import { Router } from 'express';
 import { z } from 'zod';
 import { Property } from '../models/Property.js';
@@ -133,3 +134,4 @@ router.get('/:unitId', validate(z.object({
 
 export { listingQuerySchema };
 export default router;
+// Public rental-listing search and listing-detail routes.

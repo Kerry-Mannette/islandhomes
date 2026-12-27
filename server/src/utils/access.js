@@ -1,3 +1,4 @@
+// Property ownership, manager scope, unit lookup, and deposit-reservation helpers.
 import { Property } from '../models/Property.js';
 import { Unit } from '../models/Unit.js';
 import { Lease } from '../models/Lease.js';
@@ -43,3 +44,4 @@ export function managerPropertyFilter(user) {
     ]
   };
 }
+// Property ownership, manager scope, unit lookup, and deposit-reservation helpers.

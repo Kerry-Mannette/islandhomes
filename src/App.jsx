@@ -39,6 +39,7 @@ const Users = createIcon('fa-users')
 const Wrench = createIcon('fa-wrench')
 const X = createIcon('fa-xmark')
 
+// Navigation keys map browser routes to their role-specific menu entries.
 const navigation = [
   { label: 'Overview', icon: LayoutDashboard, key: 'overview' },
   { label: 'Find a home', icon: Search, key: 'listings' },
@@ -54,14 +55,13 @@ const navigation = [
 
 const money = (value) => new Intl.NumberFormat('en-TT', { style: 'currency', currency: 'TTD', maximumFractionDigits: 0 }).format(value ?? 0)
 const titleCase = (value = '') => value.replace(/[_-]+/g, ' ').replace(/([a-z])([A-Z])/g, '$1 $2').replace(/^\w/, (letter) => letter.toUpperCase())
+
+// Limits used while preparing property-photo uploads.
 const MAX_PROPERTY_IMAGE_LENGTH = 300_000
 const MAX_PROPERTY_IMAGES = 4
-const REPRESENTATIVE_PROPERTY_PHOTOS = [
-  'https://images.unsplash.com/photo-1600210492486-724fe5c67fb0?auto=format&fit=crop&w=1200&q=85',
-  'https://images.unsplash.com/photo-1600566753086-00f18fb6b3ea?auto=format&fit=crop&w=1200&q=85',
-  'https://images.unsplash.com/photo-1600607687939-ce8a6c25118c?auto=format&fit=crop&w=1200&q=85',
-]
 
+// Compresses a selected property image to a bounded JPEG data URL.
+// This keeps gallery image values small enough for the API and MongoDB documents.
 function compressPropertyImage(file) {
   return new Promise((resolve, reject) => {
     const objectUrl = URL.createObjectURL(file)
@@ -107,6 +107,7 @@ function compressPropertyImage(file) {
   })
 }
 
+// Root application shell: route state, role navigation, auth dialogs, and page layout.
 function App() {
   const { user, loading: authLoading, signOut } = useAuth()
   const navigate = useNavigate()
@@ -231,6 +232,7 @@ function App() {
   )
 }
 
+// In-app notification dropdown with unread count and mark-read actions.
 function NotificationMenu({ onNavigate }) {
   const [notifications, setNotifications] = useState([])
   const [open, setOpen] = useState(false)
@@ -337,6 +339,7 @@ function NotificationMenu({ onNavigate }) {
   )
 }
 
+// Tenant saved-homes page and application entry flow.
 function FavoritesPage({ user, onToast }) {
   const [homes, setHomes] = useState([])
   const [loading, setLoading] = useState(true)
@@ -456,6 +459,7 @@ function FavoritesPage({ user, onToast }) {
   )
 }
 
+// Loads the role-specific dashboard and delegates rendering to tenant or manager views.
 function Dashboard({ user, onNavigate }) {
   const role = user.role?.toLowerCase()
   const [dashboard, setDashboard] = useState(null)
@@ -522,6 +526,7 @@ function Dashboard({ user, onNavigate }) {
   )
 }
 
+// Manager/admin portfolio cards, occupancy, collections, and recent activity.
 function ManagerDashboard({ data, loading, activity, onNavigate }) {
   const summary = data?.summary ?? data ?? {}
   const totalUnits = summary.totalUnits ?? summary.units
@@ -597,6 +602,7 @@ function ManagerDashboard({ data, loading, activity, onNavigate }) {
   )
 }
 
+// Tenant lease summary, next rent, balance, and recent histories.
 function TenantDashboard({ data, loading, onNavigate }) {
   const lease = data?.currentLease ?? data?.activeLeases?.[0] ?? {}
   const openMaintenanceCount = data?.openMaintenanceCount ?? data?.openMaintenanceRequests?.length ?? data?.openMaintenanceRequests ?? 0
@@ -629,6 +635,7 @@ function TenantDashboard({ data, loading, onNavigate }) {
   )
 }
 
+// Profile and password editing page for every signed-in role.
 function ProfilePage({ user, onToast }) {
   const { updateProfile, changePassword } = useAuth()
   const [profile, setProfile] = useState({ name: user.name || '', phone: user.phone || '' })
@@ -704,6 +711,8 @@ function ProfilePage({ user, onToast }) {
   </div>
 }
 
+// Shared resource workspace for properties, applications, leases, payments,
+// maintenance, tenants, and administrator users.
 function ResourcePage({ page, user, onToast }) {
   const [items, setItems] = useState([])
   const [loading, setLoading] = useState(true)
@@ -1928,7 +1937,7 @@ function HomeDetailsDialog({ home, onClose, onApply }) {
   const property = details.property ?? details.propertyId ?? home.property ?? home.propertyId ?? {}
   const propertyPhotos = [...new Set([property.image, ...(Array.isArray(property.images) ? property.images : [])].filter(Boolean))]
   const hasPropertyPhotos = propertyPhotos.length > 0
-  const photos = hasPropertyPhotos ? propertyPhotos : REPRESENTATIVE_PROPERTY_PHOTOS
+  const photos = propertyPhotos
   const name = property.name || home.propertyName || home.name || 'Rental home'
   const address = formatAddress(property.address) || formatAddress(home.address) || home.location || 'Trinidad & Tobago'
   const rent = details.monthlyRent ?? details.rent ?? home.monthlyRent ?? home.rent
@@ -1944,8 +1953,9 @@ function HomeDetailsDialog({ home, onClose, onApply }) {
       <button className="dialog-close icon-button" aria-label="Close property details" onClick={onClose}><X size={19} /></button>
       <div className="property-details-gallery">
         <div className="property-gallery-main">
-          <img src={photos[activeImage]} alt={`${hasPropertyPhotos ? name : 'Representative rental home'} photo ${activeImage + 1}`} />
-          {!hasPropertyPhotos && <span className="property-gallery-representative-label">Representative photos</span>}
+          {hasPropertyPhotos
+            ? <img src={photos[activeImage]} alt={`${name} photo ${activeImage + 1}`} />
+            : <div className="property-gallery-empty"><Building2 size={42} /><span>No photos available</span></div>}
           {photos.length > 1 && <>
             <button className="property-gallery-arrow previous" aria-label="Previous photo" onClick={() => setActiveImage((current) => (current - 1 + photos.length) % photos.length)}><ChevronLeft size={18} /></button>
             <button className="property-gallery-arrow next" aria-label="Next photo" onClick={() => setActiveImage((current) => (current + 1) % photos.length)}><ChevronRight size={18} /></button>
@@ -2107,3 +2117,4 @@ function formatDate(value) {
 }
 
 export default App
+// Main Island Homes interface: routing, role navigation, dashboards, and management workflows.

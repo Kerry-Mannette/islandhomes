@@ -2385,16 +2385,15 @@ kbd {
   font-size: 0.8125rem;
 }
 
-.property-gallery-representative-label {
-  position: absolute;
-  top: 0.75rem;
-  left: 0.75rem;
-  padding: 0.3125rem 0.5625rem;
-  border-radius: 999px;
-  background: rgba(255, 255, 255, 0.92);
-  color: #575668;
-  font-size: 0.8125rem;
-  font-weight: 600;
+.property-gallery-empty {
+  display: flex;
+  height: 100%;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 0.75rem;
+  color: #88889a;
+  font-size: 0.875rem;
 }
 
 .property-gallery-thumbnails {
@@ -3443,3 +3442,4 @@ kbd {
 .public-shell .home-price strong,.public-shell .home-title,.public-shell .how-step h3 {
   font-size: 0.875rem;
 }
+/* Application shell, page components, forms, dialogs, tables, and responsive layout styles. */

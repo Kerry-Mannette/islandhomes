@@ -1,3 +1,4 @@
+// Mongoose user model for admins, property managers, and tenants.
 import mongoose from 'mongoose';
 
 const notificationSchema = new mongoose.Schema({
@@ -38,3 +39,4 @@ const userSchema = new mongoose.Schema({
 });
 
 export const User = mongoose.model('User', userSchema);
+// Mongoose user model for admins, property managers, and tenants.

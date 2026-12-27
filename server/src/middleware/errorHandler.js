@@ -1,3 +1,4 @@
+// Converts route and database errors into consistent JSON HTTP responses.
 import mongoose from 'mongoose';
 import { ZodError } from 'zod';
 
@@ -37,3 +38,4 @@ export function errorHandler(error, req, res, next) {
     error: { message, ...(details ? { details } : {}), ...(process.env.NODE_ENV !== 'production' && status >= 500 ? { stack: error.stack } : {}) }
   });
 }
+// Converts route and database errors into consistent JSON HTTP responses.

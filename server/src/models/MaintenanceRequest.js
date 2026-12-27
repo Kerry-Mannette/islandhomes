@@ -1,3 +1,4 @@
+// Mongoose maintenance-request model with embedded chronological notes.
 import mongoose from 'mongoose';
 
 const maintenanceNoteSchema = new mongoose.Schema({
@@ -22,3 +23,4 @@ const maintenanceRequestSchema = new mongoose.Schema({
 }, { timestamps: true });
 
 export const MaintenanceRequest = mongoose.model('MaintenanceRequest', maintenanceRequestSchema);
+// Mongoose maintenance-request model with embedded chronological notes.

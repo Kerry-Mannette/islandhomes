@@ -1882,7 +1882,17 @@ function PublicSite({ user, initialSearch, onWorkspace, onLogin, onRegister, onT
           <div className="how-steps"><div className="how-step"><span>01</span><div><h3>Find your fit</h3><p>Search real, available rentals that match your life and budget.</p></div></div><div className="how-step"><span>02</span><div><h3>Apply with confidence</h3><p>Send your application securely and follow every update.</p></div></div><div className="how-step"><span>03</span><div><h3>Feel at home</h3><p>Manage your rent, lease and maintenance in one thoughtful place.</p></div></div></div>
         </section>
       </main>
-      <footer className="public-footer"><a className="public-brand" href="#home"><div className="brand-mark"><Home size={15} /></div><span>Island Homes</span></a><span>© 2026 Island Homes · Trinidad & Tobago</span></footer>
+      <footer className="public-footer">
+        <a className="public-brand" href="#home"><div className="brand-mark"><Home size={15} /></div><span>Island Homes</span></a>
+        <div className="public-footer-meta">
+          <div className="public-footer-links">
+            <span className="public-footer-credit">Developed by <strong>Kerry Mannette</strong></span>
+            <a href="https://kerry-mannette.web.app/" target="_blank" rel="noreferrer">Portfolio</a>
+            <a href="https://futuristic-designs.web.app/" target="_blank" rel="noreferrer">Futuristic Designs</a>
+          </div>
+          <span>© 2026 Island Homes · Trinidad & Tobago</span>
+        </div>
+      </footer>
       {detailHome && <HomeDetailsDialog key={detailHome._id || detailHome.id || 'home-details'} home={detailHome} onClose={() => setDetailHome(null)} onApply={continueToApplication} />}
       {selectedHome && <ApplicationDialog home={selectedHome} message={applicationMessage} moveInDate={applicationMoveInDate} error={applicationError} applying={applying} onMessage={setApplicationMessage} onMoveInDate={setApplicationMoveInDate} onClose={() => { setSelectedHome(null); setApplicationError('') }} onSubmit={applyForHome} />}
     </div>
